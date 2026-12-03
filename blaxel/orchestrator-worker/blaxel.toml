@@ -1,0 +1,27 @@
+name = "conduence-orchestrator"
+workspace = "conduence"
+type = "sandbox"
+
+description = "Shared per-user orchestrator sandbox template (wake worker on port 3000)"
+
+[runtime]
+memory = 4096
+generation = "mk3"
+
+[env]
+NODE_ENV = "production"
+PYTHONUNBUFFERED = "1"
+# Must equal the Dockerfile ENV PYTHONPATH: a toml [env] value overrides the
+# image ENV at runtime, and shadowing away the packages/ entries makes
+# `contracts` unimportable (see the event-dispatcher crash loop).
+PYTHONPATH = "/blaxel/src:/blaxel/app:/blaxel/packages/formatting/src:/blaxel/packages/contracts/src"
+SANDBOX_DISABLE_PROCESS_LOGGING = "true"
+
+[[runtime.ports]]
+name = "wake"
+target = 3000
+protocol = "tcp"
+
+[entrypoint]
+prod = "python -m worker"
+dev = "python -m worker"

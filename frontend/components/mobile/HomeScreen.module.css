@@ -1,0 +1,30 @@
+.marketCard { border: 0; border-radius: 0; box-shadow: none; background: var(--m-surface); padding: 0 0 20px; }
+.postHeader { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 0 14px; }
+.postIdentity { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.avatar { display: grid; place-items: center; width: 42px; height: 42px; flex: none; border-radius: 50%; background: var(--m-discover-sky); color: var(--m-accent); border: 2px solid var(--m-surface); outline: 1px solid var(--m-accent); }
+.postIdentity strong, .postIdentity div span { display: block; }
+.postIdentity strong { color: var(--m-ink); font-size: 13px; }
+.postIdentity div span { color: var(--m-muted); font-size: 11px; margin-top: 2px; }
+.postMedia { position: relative; overflow: hidden; min-height: 170px; padding: 18px 20px 14px; background: var(--m-discover-sky); color: var(--m-discover-ink); }
+.postMedia::after { content: ""; position: absolute; width: 180px; height: 180px; right: -70px; top: -60px; border: 1px solid currentColor; border-radius: 50%; opacity: .12; pointer-events: none; }
+.mediaTop, .mediaFooter { display: flex; justify-content: space-between; gap: 10px; font-size: 10px; font-weight: 750; letter-spacing: .08em; text-transform: uppercase; }
+.mediaFooter { color: var(--m-muted); font-size: 10px; letter-spacing: .03em; }
+.postMedia .title { position: relative; max-width: 90%; margin: 18px 0 8px; font-size: clamp(23px, 6vw, 30px); font-weight: 750; line-height: 1.08; letter-spacing: -.05em; }
+.quote { display: flex; align-items: baseline; gap: 8px; }
+.quote strong { font-size: 27px; letter-spacing: -.05em; }
+.quote span { color: var(--m-muted); font-size: 11px; font-weight: 700; }
+.chart { height: 90px; padding: 10px 0 5px; }
+.chart polyline { stroke-width: 3; }
+.postDetails { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0 12px; }
+.smartMoney { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 40px; padding: 0; border: 0; background: transparent; color: var(--m-ink); text-align: left; font-size: 12px; cursor: pointer; }
+.smartMoney span { color: var(--m-muted); }
+.resolves { color: var(--m-muted); margin: 0; font-size: 11px; white-space: nowrap; }
+.recommendations button { text-align: left; border: 0; min-height: 68px; color: var(--m-ink); cursor: pointer; }
+.recommendations button strong { font-size: 13px; }
+
+.marketHeading { display: flex; flex: 1; min-width: 0; align-items: center; gap: 12px; }
+.marketImage { position: relative; width: 60px; height: 60px; flex: none; display: grid; place-items: center; overflow: hidden; border-radius: 10px; background: var(--m-discover-sky); color: var(--m-accent); }
+.marketImage img { object-fit: cover; }
+.headingText { min-width: 0; }
+.category { display: block; color: var(--m-muted); font-size: 12px; line-height: 1.3; }
+.headingText .title { margin: 4px 0 0; color: var(--m-ink); font-size: clamp(16px, 4.2vw, 20px); line-height: 1.15; letter-spacing: -.035em; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }

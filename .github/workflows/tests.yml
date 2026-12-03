@@ -1,0 +1,125 @@
+name: tests
+
+on:
+  pull_request:
+    branches: [main, development]
+  push:
+    branches: [main, development]
+
+# A PR that force-pushes should not leave a stale red check behind. Note this
+# deliberately differs from sync-main-to-development.yml, which sets
+# cancel-in-progress: false because cancelling a half-done merge push is worse
+# than queueing it. Do not "fix" the difference.
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  fast:
+    name: Fast tier (pytest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Pin full commit SHAs: a mutable tag (@v4) is a supply-chain hole even on
+      # a read-only token. Same policy as sync-main-to-development.yml.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version-file: .python-version
+          cache: pip
+          # This file is in the key because the test pins live in Install below.
+          cache-dependency-path: |
+            requirements.txt
+            .github/workflows/tests.yml
+
+      # The orchestrator worker is its own service on python:3.13 (see
+      # blaxel/orchestrator-worker/Dockerfile) while everything above follows
+      # .python-version, which the backend deploy also uses. test_toolchain.py
+      # checks the worker's uv.lock with `uv lock --check --offline`, and
+      # offline uv cannot download the 3.13 the lock requires. So install it
+      # beside the default, without touching PATH, and hand it over below.
+      - name: Python 3.13 for the worker's lock check
+        id: worker-python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+          update-environment: false
+
+      - name: Install
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          # Runtime deps too: the suite imports app/ for real (fastapi, pipecat,
+          # polymarket-client). Nothing is stubbed at package level.
+          # Test deps are pinned here, not in requirements.txt, which stays
+          # runtime-only because Elastic Beanstalk installs it. Keep these in step
+          # with deploy-backend-eb.yml. Why each pin: docs/TESTING.md.
+          pip install -r requirements.txt \
+            "pytest>=9.1,<10" \
+            "pytest-asyncio>=1.4,<2" \
+            "hypothesis>=6.100" \
+            "ruff==0.14.0" \
+            "uv>=0.11,<0.12"
+          # ruff must match services/orchestrator-worker/pyproject.toml's pin;
+          # tests/integration/orchestrator_agent/test_toolchain.py checks it.
+
+      - name: Assert no .env is present
+        # app/core/config.py load_dotenv()s at import time. tests/conftest.py
+        # neutralises that, but a .env in the runner would mean the hermeticity
+        # guarantee rests on one monkeypatch instead of two. There should never
+        # be one here.
+        run: test ! -f .env
+
+      # Collection first, as its own step: a single bad import takes the whole
+      # suite to zero collected tests, and `-q` on the run step buries that.
+      - name: Collect
+        run: python -m pytest --collect-only -q
+
+      # From the repo root so pytest.ini's pythonpath applies verbatim.
+      - name: Fast tier
+        # orchestrator_agent/ is the worker's module tier: hermetic, so gated.
+        # Its `live` tests skip here (no CONDUENCE_LIVE_EVAL, no .env).
+        env:
+          # Only uv reads this; the suite itself runs on the default Python.
+          UV_PYTHON: ${{ steps.worker-python.outputs.python-path }}
+        run: python -m pytest tests/unit tests/contract tests/integration/orchestrator_agent tests/integration/order_flow -q --durations=10
+
+      - name: Anti-drift guards
+        if: always()
+        run: python .agents/ops/check_repo_hygiene.py
+
+  frontend:
+    name: Frontend typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install
+        working-directory: frontend
+        run: npm ci
+
+      # frontend/tsconfig.json includes ".next/types/**" and "next-env.d.ts",
+      # neither of which is committed. `next typegen` generates both, so tsc has
+      # the App Router route types it needs on a cold clone.
+      - name: Generate Next types
+        working-directory: frontend
+        run: npx next typegen
+
+      - name: Typecheck
+        working-directory: frontend
+        run: npx tsc --noEmit
+
+      # `npm run lint` is deliberately NOT here yet: it reports 59 errors and 16
+      # warnings on this tree. A check that is allowed to fail is not a gate, so
+      # it lands once the backlog is cleared. See docs/TESTING.md.

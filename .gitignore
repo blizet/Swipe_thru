@@ -1,0 +1,144 @@
+# Dependencies
+node_modules/
+package-lock.json
+
+# Build output
+dist/
+.next/
+*.tsbuildinfo
+
+# Environment & secrets (commit only .env.example)
+.env
+.env.*
+!.env.example
+.env.local
+.env.*.local
+frontend/.env.local
+agents/.env
+# dotenvx private key. Placeholder env files stay committed; this file does not.
+.env.keys
+# Private keys and credential dumps. frontend/.gitignore already ignores *.pem
+# there; these cover the rest of the tree, including the repo root.
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+service-account*.json
+*-service-account.json
+
+# Blaxel: service dirs under blaxel/ ARE the build contexts and are committed.
+# Only per-service secret overrides are ignored; deploys use the root .env.
+blaxel/*/.env
+blaxel/*/.env.*
+# Legacy staged contexts (stage_blaxel_deploy.ps1, removed)
+blaxel-deploy/
+
+# Runtime logs
+data/logs/
+# Blanket rules: captured output never ships (AGENTS.md). Root-level
+# .deploy-*.log/.pid nohup dumps from local deploy runs were once staged
+# straight into the index; no tracked file needs either extension.
+*.log
+*.pid
+
+# Predexon quota harvest dumps (large; local only)
+data/predexon-harvest/
+
+# Local file-backed stores (ledger, agent registry, sessions). Recreated empty
+# on demand. A 1.1 MB runs.json from a local loop once shipped in a feature
+# commit because this path was not ignored.
+app/data/
+
+# Legacy repo-root paths (not the live stores; those are under app/data/)
+data/agents/
+data/strategies/
+
+# Local agents lab (not part of main repo)
+conduence-agents-lab/
+
+# Local-only notes and agent config (repo root)
+/AGENTS.md
+/try.md
+/skills-lock.json
+
+# Local-only design docs (component write-ups, private-graph enclave drafts).
+# Kept out of the repo until they are reviewed for publication.
+/docs/components/
+/docs/private-graph-enclave-architecture.md
+/docs/private-graph-flow.md
+/docs/private-graph-flow-preview.html
+
+# Python
+*.pyc
+__pycache__/
+.pytest_cache/
+.venv/
+# Local virtualenv used in this checkout (venv's own ignore is menv/.gitignore).
+menv/
+*.egg-info/
+
+# Trading engine (local integration sandbox; not committed yet)
+trading_engine/
+
+# CodeGraph local index (SQLite graph; rebuilt by `codegraph init`)
+.codegraph/
+
+# CodeGraph MCP registration for Cursor embeds an absolute per-machine path
+# (--path <repo abs path>); regenerate locally with `codegraph install --refresh`.
+.cursor/mcp.json
+
+# Local reminder: GitHub-style merge subjects (not shared team config).
+.cursor/rules/git-merge-messages.mdc
+
+# Claude Code per-user local permission overrides (not shared config).
+.claude/settings.local.json
+
+# Local convenience symlink -> ../.agents/skills, so Claude Code (which only reads
+# .claude/skills/) can see the skill trees Cursor manages. Not committed: a directory
+# symlink checks out as a text file on a Windows clone without core.symlinks.
+.claude/skills
+
+# IDE / editor
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Debug
+debug-*.log
+.cursor/debug-*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+
+# One-off measurement output. A regression run is something you do, not something
+# you commit — a _cache_loop_regression.{json,log} pair once shipped inside a
+# feature commit because nothing here caught it.
+*_regression.log
+*_regression.json
+*.bench.json
+*.prof
+_scratch/
+# gitleaks scan reports (may echo secret context even with --redact)
+gitleaks.json
+gitleaks-report*.json
+
+# pytest / coverage / hypothesis side output
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.hypothesis/
+
+# Next.js typegen output (generated in CI by `next typegen`, never committed)
+frontend/next-env.d.ts
+
+# Local-only git hook scripts (per machine; the shared hook is .githooks/pre-commit)
+/.githooks/local/

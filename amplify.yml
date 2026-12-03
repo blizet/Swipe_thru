@@ -1,0 +1,25 @@
+version: 1
+applications:
+  - appRoot: frontend
+    frontend:
+      phases:
+        preBuild:
+          commands:
+            - nvm install 22
+            - nvm use 22
+            - npm ci
+        build:
+          commands:
+            - nvm use 22
+            # Amplify sets branch variables for the build only; the server reads
+            # this one per request (frontend/proxy.ts).
+            - env | grep -e '^GUEST_EDGE_SECRET=' >> .env.production || true
+            - npm run build
+      artifacts:
+        baseDirectory: .next
+        files:
+          - "**/*"
+      cache:
+        paths:
+          - node_modules/**/*
+          - .next/cache/**/*

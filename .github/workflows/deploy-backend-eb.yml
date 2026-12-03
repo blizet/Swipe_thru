@@ -1,0 +1,204 @@
+name: deploy-backend-eb
+
+on:
+  push:
+    branches: [development, main]
+    paths:
+      - "app/**"
+      - "packages/**"
+      - "frontend/public/**"
+      - "requirements.txt"
+      - "Procfile"
+      - ".python-version"
+      - ".github/workflows/deploy-backend-eb.yml"
+  workflow_dispatch:
+
+# A half-applied EB deploy is worse than a queued one, so unlike tests.yml
+# (which cancels stale PR checks) this does not cancel in-progress runs.
+concurrency:
+  group: deploy-backend-eb-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Fast tier (pytest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            .github/workflows/deploy-backend-eb.yml
+
+      - name: Install
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          # Same test pins as tests.yml; keep the two in step.
+          pip install -r requirements.txt \
+            "pytest>=9.1,<10" \
+            "pytest-asyncio>=1.4,<2" \
+            "hypothesis>=6.100"
+
+      - name: Fast tier
+        run: python -m pytest tests/unit tests/contract -q
+
+  deploy:
+    name: Deploy to Elastic Beanstalk (${{ github.ref_name }})
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # Europe (Spain). Never a US region: this backend signs and relays every
+      # Polymarket order and withdrawal, and Polymarket rejects those from US
+      # IPs. EB_BUCKET and both CONTROL_PLANE_URL rewrites below name the
+      # region too, so move all of them together.
+      AWS_REGION: eu-south-2
+      EB_BUCKET: elasticbeanstalk-eu-south-2-207785581399
+      EB_ENVIRONMENT: ${{ github.ref_name == 'main' && 'conduence-api-main' || 'conduence-api-development' }}
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # OIDC federation, no long-lived AWS keys stored in GitHub. Role trust
+      # policy is scoped to repo:ConduenceAi/Conduence:ref:refs/heads/{development,main}.
+      - uses: aws-actions/configure-aws-credentials@cbe3b392738ccf3f987d68400dafcf4b0624a56c # v6.2.4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # app/core/config.py load_dotenv()s a .env from the deploy root at import
+      # time (see Procfile). EB's per-var CloudFormation parameter caps out at
+      # 4096 chars total, which ~80 secrets blow past, so the full set travels
+      # as a bundled .env instead; only the 3 vars that need live updates
+      # without a redeploy (CONTROL_PLANE_URL, FRONTEND_URL, CORS_ORIGINS) are
+      # real EB environment variables.
+      # voice_agent.py load_dotenv(override=True) would otherwise restore the
+      # development origins from BACKEND_DOTENV, so rewrite those three keys
+      # to this branch's URLs before the bundle is zipped.
+      - name: Write backend .env
+        env:
+          BACKEND_DOTENV: ${{ secrets.BACKEND_DOTENV }}
+          REWRITE_CONTROL_PLANE_URL: ${{ github.ref_name == 'main' && 'http://conduence-api-main.eu-south-2.elasticbeanstalk.com' || 'http://conduence-api-development.eu-south-2.elasticbeanstalk.com' }}
+          REWRITE_FRONTEND_URL: ${{ github.ref_name == 'main' && 'https://app.conduence.xyz' || 'https://development.d7touvas5o3vw.amplifyapp.com' }}
+          REWRITE_CORS_ORIGINS: ${{ github.ref_name == 'main' && 'https://app.conduence.xyz' || 'https://development.d7touvas5o3vw.amplifyapp.com' }}
+          REWRITE_AI_MODEL: gpt-6-sol
+          # BACKEND_DOTENV is one opaque secret and its NewsLiquid token went
+          # stale (Pause/Resume failed with 401 "Invalid token"). A dedicated
+          # secret, when set, wins over the bundled value.
+          REWRITE_NEWSLIQUID_APP_TOKEN: ${{ secrets.NEWSLIQUID_APP_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$BACKEND_DOTENV" > .env
+          python3 - <<'PY'
+          import os, re
+          path = ".env"
+          text = open(path, encoding="utf-8").read()
+          updates = {
+              "CONTROL_PLANE_URL": os.environ["REWRITE_CONTROL_PLANE_URL"],
+              "FRONTEND_URL": os.environ["REWRITE_FRONTEND_URL"],
+              "CORS_ORIGINS": os.environ["REWRITE_CORS_ORIGINS"],
+              "AI_MODEL": os.environ["REWRITE_AI_MODEL"],
+              # CloudFront, Amplify compute and nginx each append to
+              # X-Forwarded-For, so the visitor is third from the right
+              # (measured 2026-11-24). See app/chat/guest_access.py.
+              "GUEST_PROXY_HOPS": "3",
+          }
+          if os.environ.get("REWRITE_NEWSLIQUID_APP_TOKEN", "").strip():
+              updates["NEWSLIQUID_APP_TOKEN"] = os.environ["REWRITE_NEWSLIQUID_APP_TOKEN"].strip()
+          if not re.search(r"^GUEST_EDGE_SECRET=.+$", text, re.M):
+              print(
+                  "::warning::GUEST_EDGE_SECRET is not in BACKEND_DOTENV. If it is not "
+                  "in the SSM parameter either, every guest shares one network allowance "
+                  "and one hourly brake, so free chat is capped for everyone."
+              )
+          for key, value in updates.items():
+              pattern = re.compile(rf"^{re.escape(key)}=.*$", re.M)
+              line = f"{key}={value}"
+              if pattern.search(text):
+                  text = pattern.sub(line, text, count=1)
+              else:
+                  if not text.endswith("\n"):
+                      text += "\n"
+                  text += line + "\n"
+          open(path, "w", encoding="utf-8").write(text)
+          PY
+
+      - name: Build deploy bundle
+        run: |
+          set -euo pipefail
+          # FastAPI mounts frontend/public/images at import time, so include that
+          # runtime asset directory even though the Next.js app is deployed separately.
+          # packages/ holds the shared contracts + formatting libs that Procfile's
+          # PYTHONPATH points at — omit it and uvicorn fails at import.
+          # services/unified-mcp/src is the unified_mcp package the API imports.
+          # .platform/nginx forwards WebSocket upgrades for /ws/ with a long read timeout.
+          zip -r app.zip app packages services/unified-mcp frontend/public/images requirements.txt Procfile .python-version .env .platform \
+            -x '*/__pycache__/*' -x '*.pyc'
+
+      # UpdateEnvironment reads the environment CloudFormation stack and the
+      # source-bundle ACL. The OIDC role's eb-deploy policy must include
+      # CloudFormation + S3 Get*/Put* on the EB bucket.
+      # Do not use `aws elasticbeanstalk wait environment-updated`: it succeeds
+      # as soon as Status is Ready, which is still true in the seconds before
+      # the update flips to Updating, so a failed deploy is reported green.
+      - name: Upload and deploy
+        run: |
+          set -euo pipefail
+          dump_events() {
+            aws elasticbeanstalk describe-events \
+              --environment-name "$EB_ENVIRONMENT" \
+              --region "$AWS_REGION" \
+              --max-items 20 \
+              --output table || true
+          }
+          trap dump_events ERR
+          VERSION_LABEL="gha-${GITHUB_SHA::12}-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          START="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          aws s3 cp app.zip "s3://$EB_BUCKET/conduence-api/$VERSION_LABEL.zip"
+          aws elasticbeanstalk create-application-version \
+            --application-name conduence-api \
+            --version-label "$VERSION_LABEL" \
+            --source-bundle S3Bucket=$EB_BUCKET,S3Key=conduence-api/$VERSION_LABEL.zip \
+            --region "$AWS_REGION"
+          aws elasticbeanstalk update-environment \
+            --environment-name "$EB_ENVIRONMENT" \
+            --version-label "$VERSION_LABEL" \
+            --region "$AWS_REGION"
+          sleep 10
+          deadline=$((SECONDS + 700))
+          while (( SECONDS < deadline )); do
+            read -r status version health < <(aws elasticbeanstalk describe-environments \
+              --environment-names "$EB_ENVIRONMENT" \
+              --region "$AWS_REGION" \
+              --query 'Environments[0].[Status,VersionLabel,Health]' \
+              --output text)
+            echo "waiting status=${status} version=${version} health=${health}"
+            error="$(aws elasticbeanstalk describe-events \
+              --environment-name "$EB_ENVIRONMENT" \
+              --region "$AWS_REGION" \
+              --start-time "$START" \
+              --query 'Events[?Severity==`ERROR`].Message' \
+              --output text)"
+            if [[ -n "${error}" && "${error}" != "None" ]]; then
+              echo "${error}"
+              exit 1
+            fi
+            if [[ "${status}" == "Ready" && "${version}" == "${VERSION_LABEL}" ]]; then
+              echo "Deployed ${VERSION_LABEL} health=${health}"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "timed out waiting for ${VERSION_LABEL}"
+          exit 1

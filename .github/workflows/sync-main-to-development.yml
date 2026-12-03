@@ -1,0 +1,81 @@
+name: Sync main → development
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-main-to-development
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Merge main into development
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        # Pin full commit SHA so the write-capable GITHUB_TOKEN cannot be
+        # exercised by a silently retargeted mutable tag (e.g. @v4).
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Sync main into development
+        run: |
+          set -euo pipefail
+
+          MAX_ATTEMPTS=3
+          attempt=1
+
+          while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
+            echo "=== Sync attempt ${attempt} of ${MAX_ATTEMPTS} ==="
+
+            echo "Fetching all remote refs..."
+            git fetch --all --prune
+            echo "origin/main: $(git rev-parse --short origin/main)"
+            echo "origin/development: $(git rev-parse --short origin/development)"
+
+            echo "Checking out development at origin/development..."
+            git checkout -B development origin/development
+            echo "development HEAD: $(git rev-parse --short HEAD)"
+
+            if git merge-base --is-ancestor origin/main HEAD; then
+              echo "development already contains origin/main — nothing to merge."
+              exit 0
+            fi
+
+            echo "Merging origin/main into development..."
+            if ! git merge origin/main --no-edit; then
+              echo "::error::Merge conflict while merging origin/main into development."
+              echo "Resolve conflicts manually by merging main into development locally, then push."
+              git merge --abort || true
+              exit 1
+            fi
+
+            echo "Merge completed. development HEAD: $(git rev-parse --short HEAD)"
+            echo "Pushing development to origin (no force)..."
+
+            if git push origin development; then
+              echo "Push complete. development now includes main."
+              exit 0
+            fi
+
+            echo "::warning::Push rejected (likely non-fast-forward from a concurrent update to development)."
+            echo "Reconciling with remote and retrying..."
+            attempt=$((attempt + 1))
+            sleep 2
+          done
+
+          echo "::error::Failed to push development after ${MAX_ATTEMPTS} attempts due to concurrent updates."
+          echo "Re-run this workflow or merge main into development manually."
+          exit 1

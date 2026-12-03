@@ -1,0 +1,18 @@
+#!/bin/sh
+# Fast-tier gate: same steps as .github/workflows/tests.yml job `fast`.
+# Installed into .git/hooks/pre-commit (Cursor sessionStart, or copy by hand).
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+
+if command -v python >/dev/null 2>&1; then
+  exec python .github/scripts/run_fast_tier.py
+fi
+if command -v python3 >/dev/null 2>&1; then
+  exec python3 .github/scripts/run_fast_tier.py
+fi
+if command -v py >/dev/null 2>&1; then
+  exec py -3 .github/scripts/run_fast_tier.py
+fi
+
+echo "pre-commit: python not found on PATH" >&2
+exit 1

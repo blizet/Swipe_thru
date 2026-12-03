@@ -1,0 +1,32 @@
+name = "conduence-unified-mcp-2"
+workspace = "conduence"
+type = "function"
+
+description = "Private Conduence Unified MCP tool server (capability-token enforced)"
+
+[runtime]
+memory = 2048
+generation = "mk3"
+transport = "http-stream"
+# Every agent tool call crosses this hop, up to 16 per wave and several
+# waves per pass, so it must sit in the same region as the sandboxes.
+region = "us-pdx-1"
+
+[env]
+NODE_ENV = "production"
+PYTHONUNBUFFERED = "1"
+# Must equal the Dockerfile ENV PYTHONPATH: a toml [env] value overrides the
+# image ENV at runtime, and shadowing away the packages/ entries makes
+# `contracts` unimportable (see the event-dispatcher crash loop).
+PYTHONPATH = "/blaxel/app:/blaxel/src:/blaxel/packages/formatting/src:/blaxel/packages/contracts/src:/blaxel/packages/vendors/src"
+
+[[triggers]]
+id = "http"
+type = "http"
+[triggers.configuration]
+path = "/functions/conduence-unified-mcp-2"
+authenticationType = "blaxel"
+
+[entrypoint]
+prod = "python -m main"
+dev = "python -m main"

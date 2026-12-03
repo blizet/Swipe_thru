@@ -1,0 +1,62 @@
+# The orchestrator worker's dependencies, lint config and lock.
+#
+# The image still installs blaxel/orchestrator-worker/requirements.txt (see its
+# Dockerfile); this file declares the same set so it can be locked. The two
+# must stay identical, and uv.lock must stay in sync with this file:
+# tests/integration/orchestrator_agent/test_toolchain.py gates both, plus ruff.
+#
+#   uv lock --project services/orchestrator-worker      # after changing deps
+#   ruff check --config services/orchestrator-worker/pyproject.toml #       services/orchestrator-worker/src tests/integration/orchestrator_agent
+
+[project]
+name = "conduence-orchestrator-worker"
+version = "0.0.0"
+description = "Conduence sandbox orchestrator worker (wake loop)"
+# The image is python:3.13-slim.
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "fastapi",
+    "uvicorn",
+    "httpx>=0.27.0",
+    "pydantic>=2.7.0",
+    "python-dotenv>=1.0.1",
+    "langgraph>=0.2.0",
+    "langsmith>=0.3.0",
+    "openai>=1.50.0",
+    "blaxel[telemetry]==0.3.0",
+    "mcp>=1.0,<2",
+    "opentelemetry-api==1.38.0",
+    "opentelemetry-sdk==1.38.0",
+    "opentelemetry-exporter-otlp==1.38.0",
+    "opentelemetry-instrumentation-fastapi==0.59b0",
+    "zep-cloud==3.23.0",
+    "polymarket-client==0.5.0",
+    "cryptography>=43.0.0",
+    "pydantic-settings>=2.0,<3",
+    "h2>=4.1.0",
+]
+
+[dependency-groups]
+# Pinned so the lint gate reports the same thing on every machine.
+dev = ["ruff==0.14.0"]
+
+[tool.uv]
+# An application, not a library: nothing here is built or installed as a package.
+package = false
+
+[tool.ruff]
+target-version = "py313"
+line-length = 120
+
+[tool.ruff.lint]
+# Ruff's defaults: syntax errors, undefined names, unused imports and the like.
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+# Telemetry must be configured before anything else imports and emits spans.
+# Both spellings: ruff resolves these against the directory it runs from, and
+# it runs from the repo root (the gate) and from this directory (by hand).
+"src/worker.py" = ["E402"]
+"**/orchestrator-worker/src/worker.py" = ["E402"]
+# Test modules star-import the shared orchestrator harness on purpose.
+"**/tests/**" = ["F403", "F405"]

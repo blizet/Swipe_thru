@@ -1,0 +1,17 @@
+# gitleaks allowlist: one finding fingerprint per line.
+#
+# Only add a line for a finding you have confirmed is NOT a real secret
+# (test fixture, placeholder in .env.example, public address, docs sample).
+# A real leaked secret gets rotated and purged, never listed here.
+#
+# Fingerprint formats (copy the "Fingerprint" field gitleaks prints):
+#   git scan (history):   <commit-sha>:<file>:<rule-id>:<line>
+#   dir scan (worktree):  <file>:<rule-id>:<line>
+#
+# Put a comment above each entry saying why it is safe, e.g.
+#   # tests/unit/llm/test_provider_cache.py: dummy key "sk-test-000...", not live
+#   3f2a...:tests/unit/llm/test_provider_cache.py:generic-api-key:42
+#
+# Regenerate candidates locally:
+#   gitleaks git . --redact --report-format json --report-path gitleaks.json
+#   gitleaks dir . --redact

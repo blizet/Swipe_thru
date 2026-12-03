@@ -1,0 +1,69 @@
+name = "conduence-event-dispatcher"
+workspace = "conduence"
+type = "agent"
+
+description = "NewsLiquid ingress, in-memory agent state, slot placement and wake dispatch — one service"
+
+[runtime]
+memory = 2048
+generation = "mk3"
+# Colocated with the sandboxes, which manager.py pins to us-pdx-1. Every wake
+# POST crosses this hop and it is now the ONLY network call on the event path,
+# so a region boundary here would be the entire remaining latency budget.
+region = "us-pdx-1"
+# One process. Every map lives in this process's memory — a second instance
+# would double-wake every agent and double-count every slot. A platform
+# restart is recovered by the boot ordering in ``main.py`` (hydrate maps,
+# install fleet, adopt real occupancy) before any frame is accepted.
+# maxScale=1 caps the fleet at that single replica. This pairing is the
+# proven config of the old trigger-ingestion agent, which ran this way for
+# weeks.
+maxScale = 1
+# minScale=0 mirrors old trigger-ingestion and respects the current tier's
+# warm-replica limit — this tier rejects 1 outright ("Quota exceeded: 1/0
+# min_scale"), so do not spend a deploy re-trying it. The replica is instead
+# held resident from inside by the self-heartbeat; an outbound WSS on its own
+# does not count as activity. See src/standby.py.
+minScale = 0
+
+[env]
+NODE_ENV = "production"
+PYTHONUNBUFFERED = "1"
+# Must equal the Dockerfile ENV PYTHONPATH: a toml [env] value overrides the
+# image ENV at runtime, and shadowing away the packages/ entries makes
+# `contracts` unimportable — the dispatcher crash-looped on exactly that.
+PYTHONPATH = "/blaxel/src:/blaxel/app:/blaxel/packages/formatting/src:/blaxel/packages/contracts/src"
+CONDUENCE_ENV = "production"
+REQUIRE_SUPABASE_ROUTES = "1"
+BLAXEL_WAKE_ENABLED = "1"
+NEWSLIQUID_WSS_CONNECTIONS = "1"
+# A deployment reconciles this fixed ten-node standby fleet on boot: eight
+# research workers and two reserved book workers. Names are stable, so
+# redeploys reuse their persisted registry rows and sandbox IDs.
+SANDBOX_POOL_ENABLED = "1"
+SANDBOX_POOL_SIZE = "8"
+SANDBOX_BOOK_POOL_SIZE = "2"
+SANDBOX_POOL_REGION = "us-pdx-1"
+ROUTE_RECONCILE_SECONDS = "60"
+# Executors that may be mid-wake at once. Network-bound, not CPU-bound.
+DISPATCH_EXECUTORS = "16"
+# Per-agent concurrency when an agent's config does not set max_slots.
+AGENT_DEFAULT_MAX_SLOTS = "5"
+# Slot capacity is settled by the workers' wake-complete POST first, and by
+# observation behind it: the occupancy poll asks every node what it is
+# running and frees what vanished. The POST is the fast path; the poll is the
+# crash backstop, so five minutes is the worst-case stranded-slot window.
+OCCUPANCY_POLL_SECONDS = "300"
+# A queued trading signal older than this is worse than none — the market moved.
+DISPATCH_QUEUE_MAX_AGE_S = "120"
+
+[[triggers]]
+id = "http"
+type = "http"
+[triggers.configuration]
+path = "agents/conduence-event-dispatcher"
+authenticationType = "private"
+
+[entrypoint]
+prod = "python -m main"
+dev = "python -m main"

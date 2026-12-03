@@ -1,0 +1,22 @@
+.backdrop { position: fixed; inset: 0; z-index: 30; display: flex; align-items: flex-end; justify-content: center; background: rgb(0 0 0 / 35%); }
+.sheet { width: min(100%, 500px); max-height: 85dvh; overflow: auto; background: var(--m-surface); color: var(--m-ink); border-radius: 24px 24px 0 0; padding: 22px 20px calc(22px + env(safe-area-inset-bottom)); }
+.header { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+.header h2 { margin: 4px 0 18px; font-size: 22px; letter-spacing: -.04em; }
+.eyebrow, .tag, .resultLabel { font-size: 10px; font-weight: 750; letter-spacing: .07em; color: var(--m-accent); }
+.close { border: 0; background: var(--m-bg); color: var(--m-ink); border-radius: 50%; width: 44px; height: 44px; display: grid; place-items: center; cursor: pointer; }
+.source { padding: 18px; border-radius: 18px; background: var(--m-discover-sky); }
+.source h3 { font-size: 20px; letter-spacing: -.035em; line-height: 1.15; margin: 14px 0; }
+.source p, .sheet p, .sheet li { font-size: 13px; line-height: 1.5; }
+.source p { margin: 5px 0; }
+.muted, .helper { color: var(--m-muted); }
+.helper { font-size: 12px; line-height: 1.5; margin: 16px 0; }
+.primary { min-height: 48px; width: 100%; padding: 10px 14px; border: 0; border-radius: 12px; background: var(--m-accent); color: var(--m-surface); display: flex; align-items: center; justify-content: center; text-decoration: none; font-weight: 700; cursor: pointer; }
+.primary:disabled { opacity: .5; cursor: not-allowed; }
+.textLink, .textButton { display: inline-flex; align-items: center; min-height: 44px; padding: 0; border: 0; background: transparent; color: var(--m-accent); text-decoration: none; font-weight: 650; font-size: 13px; cursor: pointer; }
+.label { display: block; font-size: 13px; font-weight: 700; }
+.label select { display: block; width: 100%; min-height: 46px; margin-top: 8px; padding: 10px; border: 1px solid var(--m-line); border-radius: 10px; color: var(--m-ink); background: var(--m-surface); }
+.memory, .empty { padding: 14px; margin: 14px 0; border-radius: 12px; background: var(--m-bg); font-size: 13px; }
+.empty a { color: var(--m-accent); }
+.memory p { margin-bottom: 0; }
+.sheet ul { padding-left: 20px; }
+.sheet li { margin: 7px 0; }

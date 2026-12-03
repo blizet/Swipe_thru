@@ -1,0 +1,18 @@
+.shell { background: var(--m-surface); color: var(--m-ink); font-family: var(--font-sans), sans-serif; min-height: 100dvh; max-width: 500px; margin: auto; padding-bottom: calc(78px + env(safe-area-inset-bottom)); }
+.header { display: flex; align-items: center; justify-content: space-between; padding: calc(12px + env(safe-area-inset-top)) 20px 12px; }
+.header a { color: inherit; text-decoration: none; min-width: 44px; min-height: 44px; display: grid; place-items: center; }
+.header .brand { display: flex; align-items: center; gap: 5px; justify-content: flex-start; }
+.content { padding: 8px 16px 24px; }
+.nav { position: fixed; bottom: 0; left: 50%; transform: translateX(-50%); width: min(100%, 500px); background: var(--m-surface); border-top: 1px solid var(--m-line); display: flex; padding: 4px 0 env(safe-area-inset-bottom); z-index: 10; }
+.nav a { color: var(--m-muted); flex: 1; min-height: 60px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; text-decoration: none; font-size: 10px; }
+.nav a[aria-current="page"] { color: var(--m-accent); }
+.profileShell { background: var(--m-profile-bg); color: var(--m-profile-text); }
+.profileShell .content { padding: 0 0 24px; }
+.profileShell .nav { background: var(--m-profile-bg); border-color: var(--m-profile-line); }
+.profileShell .nav a { color: var(--m-profile-muted); }
+.profileShell .nav a[aria-current="page"] { color: var(--m-profile-text); }
+.exploreShell { background: var(--m-surface); }
+.exploreShell .content { padding: 0 0 24px; }
+
+.notification { position: relative; }
+.unreadDot { position: absolute; top: 9px; right: 9px; width: 8px; height: 8px; border-radius: 50%; background: var(--m-accent); box-shadow: 0 0 0 2px var(--m-surface); }

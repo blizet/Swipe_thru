@@ -1,0 +1,58 @@
+# Files excluded from every `bl deploy` upload.
+#
+# `bl deploy -d blaxel/<service>` packages the REPO ROOT as the build context
+# and reads only this root-level ignore file — a .blaxelignore inside a service
+# directory is silently ignored. Each service's Dockerfile then picks what it
+# actually needs with repo-root-relative COPY paths.
+#
+# Keep this a denylist of things no image ever needs. Anything a service does
+# need must survive here AND be COPYed by that service's Dockerfile.
+#
+# Pattern syntax (verified against `bl deploy --dryrun`): a trailing slash
+# anchors the pattern to the repo root, a bare name matches at any depth.
+# `__pycache__/` therefore does NOT prune nested caches — `__pycache__` does.
+
+# Secrets — injected at deploy time via `bl deploy -e .env`, never baked in.
+.env
+.env.*
+
+# VCS / tooling
+.git/
+.github/
+.claude/
+.cursor/
+.codex/
+.agents/
+.githooks/
+.pytest_cache/
+# Local CodeGraph index: a 33 MB SQLite db plus an 8 MB WAL, uploaded on every
+# deploy until this line existed. No image COPYs it.
+.codegraph/
+.venv/
+# Local Windows virtualenv (~820 MB). Git-ignored but not covered above, so
+# every deploy uploaded it; no Dockerfile COPYs it.
+menv/
+*.egg-info/
+
+# Frontend — no Python service serves it
+frontend/
+public/
+node_modules/
+.next/
+
+# Not needed at runtime
+tests/
+docs/
+supabase/
+scripts/
+*.md
+skills-lock.json
+
+# Local data and build leftovers (bare names — these nest at any depth)
+data/
+blaxel-deploy/
+__pycache__
+*.pyc
+*.pyo
+.DS_Store
+Thumbs.db
