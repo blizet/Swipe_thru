@@ -232,8 +232,7 @@ async def _commit_live_entry(
     from contracts.runtime.run import new_id
     from persistence.domain import PositionEvent
     from contracts.runtime.position import SimulatedPosition
-    from trading.live import STATUS_MATCHED, STATUS_PARTIAL, _apply_fill, _record_entry_fill
-    from trading.sizing import take_profit_price
+    from trading.live import _apply_fill, _maybe_place_target_sell, _record_entry_fill
 
     position = SimulatedPosition.from_dict(dict(position_raw))
     if position.agent_id and position.agent_id != config.agent_id:
@@ -263,9 +262,16 @@ async def _commit_live_entry(
         ):
             raise RuntimeError("dispatcher did not accept the position snapshot")
         return
-    from trading.domain.order_state import OrderStatus
+    if record.ended_unfilled:
+        # The intent processor refuses such a record before calling, so only the
+        # sandbox ``entry`` route gets here. A failure to record raises, which
+        # keeps its outbox row pending until the run exists.
+        from trading.intent_processor import record_entry_refusal
 
-    if record.status in {OrderStatus.FAILED, OrderStatus.CANCELLED} and record.filled_size <= 0:
+        await record_entry_refusal(
+            config, record, key=position.idempotency_key or record.id,
+            condition_id=position.condition_id, run_id=run_id, trigger_id=trigger_id,
+        )
         return
     position.live_order_status = _apply_fill(
         position, record, requested=Decimal(str(requested))
@@ -274,37 +280,19 @@ async def _commit_live_entry(
 
     # A take-profit is an order placement too, so it belongs to the same
     # control-plane commit rather than being returned for the sandbox to place.
-    target = take_profit_price(position.exit_plan)
-    if (
-        target is not None
-        and position.live_order_status in {STATUS_MATCHED, STATUS_PARTIAL}
-        and position.shares
-        and not position.target_sell_order_id
-    ):
-        from trading.domain.models import OrderRequest
-        from trading.executor import LocalExecutor
+    # A failed placement never rolls the confirmed inventory back; a later
+    # adjustment places the sell.
+    from types import SimpleNamespace
 
-        try:
-            target_record = await LocalExecutor(registry).execute_order(
-                config,
-                OrderRequest(
-                    token_id=position.token_id,
-                    condition_id=position.condition_id,
-                    side="SELL",
-                    price=Decimal(str(target)),
-                    size=Decimal(str(position.shares)),
-                    order_type="GTC",
-                    idempotency_key=(f"{position.position_id}:target:{Decimal(str(target)).normalize()}:"
-                                     f"{Decimal(str(position.shares)).normalize()}"),
-                ),
-                stake_usd=None,
-            )
-            position.target_sell_order_id = str(target_record.exchange_order_id or "")
-        except Exception as exc:  # noqa: BLE001
-            # The buy result is durable even if the optional resting exit is
-            # temporarily unavailable. A later control-plane reconciliation can
-            # place it; never roll the confirmed inventory back.
-            logger.warning("control-plane target sell failed position=%s: %s", position.position_id, exc)
+    from trading.executor import LocalExecutor
+
+    refused_targets: list[Any] = []
+    target_errors: list[Exception] = []
+    if not position.target_sell_order_id:
+        position.target_sell_order_id = await _maybe_place_target_sell(
+            SimpleNamespace(config=config), LocalExecutor(registry), position,
+            on_refused=refused_targets.append, on_error=target_errors.append,
+        )
 
     patch = position.to_dict()
     patch.update(
@@ -335,6 +323,24 @@ async def _commit_live_entry(
         },
     )
     await asyncio.to_thread(registry.apply_position_patch, patch)
+    # Reported before publication: a publication retry returns early above.
+    if refused_targets or target_errors:
+        from trading.intent_processor import record_target_refusal
+
+        stored = await record_target_refusal(
+            config, refused_targets[0] if refused_targets else target_errors[0], position_id=position.position_id,
+            run_id=run_id, trigger_id=trigger_id,
+        )
+        if not stored:
+            # Usually the run is not saved yet (a wake saves it at its end). It
+            # cannot be retried from here: a retry of this commit returns early,
+            # the position being booked. The position has a take-profit in its
+            # plan and no sell, so the restore pass places it again, and tells
+            # the owner if that is refused too.
+            logger.warning(
+                "take-profit refusal not recorded position_id=%s; the restore pass will retry it",
+                position.position_id,
+            )
 
     from agents.lifecycle import push_current_open_positions
     from fleet.ingestion_client import ingestion_base_url
@@ -385,8 +391,35 @@ async def _commit_live_entry(
         logger.warning("control-plane entry UI publish failed: %s", exc)
 
 
+#: How long a refused entry waits for its run to be stored before its outbox row
+#: is closed. A wake saves its run within minutes; one that died never will.
+_REFUSAL_REPORT_WINDOW_S = 3600.0
+
+
+#: Order keys already reported because their uncertain state could not be stored.
+_quarantine_reported: set[str] = set()
+
+
+async def _report_uncertain_commit(row: dict[str, Any], key: str, error: str) -> bool:
+    from contracts.runtime.orders import OrderIntentV1
+    from trading.intent_processor import report_uncertain_order
+
+    entry = row.get("entry") if isinstance(row.get("entry"), dict) else {}
+    return await report_uncertain_order(
+        OrderIntentV1(
+            intent_id=key, user_id=str(row.get("user_id") or ""),
+            agent_id=str(row.get("agent_id") or ""), trading_mode="live",
+            context={"run_id": str(entry.get("run_id") or ""),
+                     "trigger_id": str(entry.get("trigger_id") or "")},
+            operations=[{"operation_id": key, "kind": "enter"}],
+        ),
+        error,
+    )
+
+
 async def _process_pending_order_commits(*, limit: int = 100) -> None:
     """Drain persisted entry intents; only this process retries venue submission."""
+    from trading.intent_processor import _age_seconds
     from agents.store import AgentRegistry
     from fleet.route_store import get_route_store
     from trading.domain.models import OrderRequest
@@ -402,6 +435,7 @@ async def _process_pending_order_commits(*, limit: int = 100) -> None:
         if row is None:
             continue
         lease_token = row["lease_token"]
+        record = None
         try:
             user_id = str(row.get("user_id") or "").strip()
             agent_id = str(row.get("agent_id") or "").strip()
@@ -443,11 +477,75 @@ async def _process_pending_order_commits(*, limit: int = 100) -> None:
             # venue outcome is never permission to submit a fresh order.
             logger.exception("control-plane order commit failed key=%s", key)
             if key:
+                from trading.submissions import SubmissionUncertain
+
+                if isinstance(exc, SubmissionUncertain):
+                    import time
+
+                    from trading.intent_processor import (
+                        UNCERTAIN_ORDER_ATTEMPTS,
+                        uncertain_error,
+                        uncertain_order_settled,
+                        uncertain_since,
+                    )
+
+                    attempts = int(row.get("uncertain_attempt_count") or 0) + 1
+                    since = uncertain_since(row.get("last_error"))
+                    if since is None:
+                        since = time.time()  # the first uncertain attempt of this run
+                    set_aside = reported = False
+                    if attempts >= UNCERTAIN_ORDER_ATTEMPTS:
+                        logger.critical("order commit requires venue reconciliation key=%s: %s", key, exc)
+                        reported = await _report_uncertain_commit(row, key, str(exc))
+                        # Unreported, it stays pending so the report is tried
+                        # again; a retry replays the journal, never re-sends.
+                        set_aside = uncertain_order_settled(attempts, reported, time.time() - since)
+                    try:
+                        await asyncio.to_thread(store.mark_order_commit_uncertain, key,
+                                                lease_token=lease_token, attempt_count=attempts,
+                                                error=uncertain_error(since, exc), set_aside=set_aside)
+                    except Exception as mark_exc:  # noqa: BLE001
+                        logger.exception("could not quarantine uncertain order key=%s", key)
+                        # The count cannot be stored because its column is not
+                        # there (the migration is not applied), so the report
+                        # above would never come. Say so now, once, rather than
+                        # loop in silence. Any other failure is transient: the
+                        # normal threshold still applies.
+                        if (
+                            "uncertain_attempt_count" in str(mark_exc)
+                            and not reported
+                            and key not in _quarantine_reported
+                        ):
+                            if len(_quarantine_reported) > 4096:
+                                _quarantine_reported.clear()
+                            if await _report_uncertain_commit(row, key, str(exc)):
+                                _quarantine_reported.add(key)
+                    continue
+                # A dead order has nothing to book, only a refusal to report. Past
+                # the window the row is closed so it cannot crowd out later ones.
+                # Any other failure retries: the venue may hold an order.
+                give_up = (
+                    record is not None
+                    and record.ended_unfilled
+                    and (_age_seconds(row.get("created_at")) or 0.0) > _REFUSAL_REPORT_WINDOW_S
+                )
+                mark = store.mark_order_commit_rejected if give_up else store.mark_order_commit_attempt
                 try:
-                    await asyncio.to_thread(store.mark_order_commit_attempt, key,
+                    await asyncio.to_thread(mark, key,
                                             lease_token=lease_token, error=str(exc)[:500])
                 except Exception as mark_exc:  # noqa: BLE001
                     logger.warning("order commit attempt mark failed key=%s: %s", key, mark_exc)
+
+
+def _order_response(record: Any) -> dict[str, Any]:
+    """The order route's reply. A refused order is a journalled FAILED record, not
+    an error, so a caller that reads only ``ok`` would take it for placed: the
+    refusal is stated outright."""
+    payload: dict[str, Any] = {"ok": True, "record": record.model_dump(mode="json")}
+    if record.ended_unfilled:
+        payload["refused"] = True
+        payload["reason"] = record.refusal_message
+    return payload
 
 
 @router.post("/api/internal/trading/orders")
@@ -553,7 +651,7 @@ async def internal_trading_submit_order(request: Request):
         record.status.value,
         record.filled_size,
     )
-    return JSONResponse({"ok": True, "record": record.model_dump(mode="json")})
+    return JSONResponse(_order_response(record))
 
 
 @router.post("/api/internal/trading/orders/cancel")

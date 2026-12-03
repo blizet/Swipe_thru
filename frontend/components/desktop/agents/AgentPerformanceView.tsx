@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
+import { capitalLimitUsd } from "@/lib/agents/capital";
 import {
   formatSignedPct,
   formatSignedUsd,
@@ -376,14 +377,14 @@ export function AgentPerformanceView({
   const realized = bankroll?.realized_pnl_usd ?? 0;
   const unrealized = liveUnrealized ?? bankroll?.unrealized_pnl_usd ?? 0;
   const deployed = liveDeployed ?? bankroll?.deployed_capital_usd ?? null;
-  const freeCash =
-    start != null && deployed != null
-      ? Math.max(0, start + realized - deployed)
-      : (bankroll?.free_cash_usd ?? null);
-  const equity =
+  const capitalLimit =
     start != null
-      ? start + realized + unrealized
+      ? capitalLimitUsd(start, realized)
       : (bankroll?.total_equity_usd ?? null);
+  const freeCash =
+    capitalLimit != null && deployed != null
+      ? Math.max(0, capitalLimit - deployed)
+      : (bankroll?.free_cash_usd ?? null);
   const totalPnl = realized + unrealized;
   const totalPct = start ? totalPnl / start : null;
   const settledEquityPoints = closedRows
@@ -437,10 +438,10 @@ export function AgentPerformanceView({
               <div className="flex items-end justify-between gap-2">
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-mono text-[17px] font-medium tracking-tight tabular-nums text-foreground/90">
-                    {formatUsd(equity ?? start)}
+                    {formatUsd(capitalLimit ?? start)}
                   </p>
                   <p className="mt-1 text-[11px] text-muted-foreground">
-                    Total capital
+                    Capital limit
                   </p>
                 </div>
                 <div className="min-w-0 flex-1 border-l border-border pl-3 sm:pl-4">

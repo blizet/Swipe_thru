@@ -261,6 +261,16 @@ def _finite(value: Any, default: float) -> float:
     return out if out == out and out not in (float("inf"), float("-inf")) else default
 
 
+def capital_limit_usd(starting_capital_usd: float, realized_pnl_usd: float) -> float:
+    """What an agent may have at work: its starting capital, less net losses.
+
+    Banked profit never raises it. A loss lowers it, later profit can win that
+    loss back, and it stops at the starting capital. Floored at zero.
+    """
+    limit = starting_capital_usd + min(0.0, realized_pnl_usd)
+    return round(max(0.0, limit), 2)
+
+
 def starting_capital_for(config: Any) -> float:
     """The configured pot, from the agent's scoring policy."""
     policy = getattr(config, "scoring_policy", None)

@@ -334,7 +334,24 @@ export type AgentBankroll = {
   /** Cost basis of open positions. */
   deployed_capital_usd?: number;
   free_cash_usd?: number;
+  /** Capital limit: starting capital less net realized losses. Excludes profit. */
   total_equity_usd?: number;
+};
+
+/**
+ * One linked reasoning version of a position. v1 is the entry run; each later
+ * version is a book-worker revision that changed the thesis, conviction or
+ * exit plan. `at` is epoch ms for v1 and an ISO time for revisions.
+ */
+export type ThesisRevision = {
+  version: number;
+  run_id?: string;
+  at?: number | string | null;
+  thesis?: string;
+  conviction?: number | null;
+  exit_plan?: Simulation["exit_plan"];
+  /** Shown instead of "latest" / "revision" (a closed position's exit run). */
+  label?: string;
 };
 
 /** Paper / open-market simulation payload (API may send nulls). */
@@ -361,6 +378,8 @@ export type Simulation = {
   >;
   entry_run_id?: string;
   exit_run_id?: string;
+  /** Linked reasoning versions, oldest first. Present only once revised. */
+  thesis_revisions?: ThesisRevision[];
   /** Side-relative probability the agent estimated at entry. */
   entry_estimated_probability?: number | null;
   realized_pnl_usd?: number | null;

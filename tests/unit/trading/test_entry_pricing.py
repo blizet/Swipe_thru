@@ -113,6 +113,16 @@ class TestPricedAgainstTheLiveOffer:
         _run(_op(cap=0.30))
         assert venue.submitted[0].price == Decimal("0.300")
 
+    def test_the_bid_stays_under_the_entrys_own_take_profit(self, venue: _Venue) -> None:
+        # Filled at or above 0.60, the resting sell at 0.60 would cross at once.
+        plan = [{"type": "take_profit", "threshold": 0.60}]
+        venue.ask = "0.65"
+        with pytest.raises(ExecutionIntentRejected, match="above the entry's cap 0.59"):
+            _run(_op(cap=0.70, exit_conditions=plan))
+        venue.ask = "0.59"
+        _run(_op(cap=0.70, exit_conditions=plan))
+        assert [o.price for o in venue.submitted] == [Decimal("0.59")]
+
     def test_a_coarse_tick_bids_exactly_the_ask(self, venue: _Venue) -> None:
         venue.ask = "0.25"  # 0.25 * 1.025 floors back onto 0.25 at a 0.01 tick
         _run(_op(cap=0.30))
@@ -325,6 +335,46 @@ class TestAnEntryDoesNotOutliveItsDecision:
         )
         rejected = asyncio.run(intent_processor._process_intent(intent, age_s=5000.0))
         assert (sent, [r["operation_id"] for r in rejected], venue.submitted) == (["exit-1"], ["enter-1"], [])
+
+
+    def test_an_entry_that_aged_out_behind_an_earlier_operation_is_not_sent(
+        self, monkeypatch: pytest.MonkeyPatch, venue: _Venue
+    ) -> None:
+        # Regression: the age was read once at claim, so time spent on earlier
+        # operations never counted against a later entry.
+        from contracts.runtime.orders import OrderIntentV1
+
+        config = SimpleNamespace(user_id="u1", agent_id="a1", trading_mode="live")
+        monkeypatch.setattr("agents.store.AgentRegistry", lambda user_id: SimpleNamespace(get=lambda _a: config))
+        monkeypatch.setattr("agents.lifecycle.push_current_open_positions", lambda *a, **k: None)
+        monkeypatch.setenv("EXECUTION_INTENT_ENTRY_MAX_AGE_S", "900")
+        clock = [0.0]
+        monkeypatch.setattr("time.monotonic", lambda: clock[0])
+
+        async def slow_exit(_registry, _config, _operation):
+            clock[0] += 20.0
+
+        monkeypatch.setattr(intent_processor, "_exit", slow_exit)
+        intent = OrderIntentV1(
+            intent_id="i4", user_id="u1", agent_id="a1", trading_mode="live",
+            operations=[
+                {"operation_id": "exit-1", "kind": "exit", "position_id": "p1"},
+                {"operation_id": "enter-1", "kind": "enter", "condition_id": CONDITION, "side": "YES",
+                 "stake_usd": 20.0, "max_entry_price": 0.30},
+            ],
+        )
+        rejected = asyncio.run(intent_processor._process_intent(intent, age_s=890.0))
+        assert ([r["operation_id"] for r in rejected], venue.submitted) == (["enter-1"], [])
+
+    def test_an_order_deadline_is_capped_at_the_decision_age_limit(
+        self, venue: _Venue, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Regression: an entry 10s from the limit still got a full order TTL.
+        monkeypatch.setattr("time.time", lambda: 1_000_000.0)
+        monkeypatch.setenv("ORDER_INTENT_TTL_S", "120")
+        monkeypatch.setenv("EXECUTION_INTENT_ENTRY_MAX_AGE_S", "900")
+        _run(_op(), age_s=890.0)
+        assert venue.submitted[0].expires_at == 1_000_010
 
 
 class TestOutboxAge:

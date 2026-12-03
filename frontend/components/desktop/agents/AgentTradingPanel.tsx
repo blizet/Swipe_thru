@@ -33,6 +33,7 @@ import {
   ExitSummary,
   PositionOverview,
 } from "@/components/desktop/agents/PositionProgressChart";
+import { PositionReasoning } from "@/components/desktop/agents/PositionReasoning";
 import { LazyMarketDetailModal as MarketDetailModal } from "@/components/market/LazyMarketDetailModal";
 import type { MarketCard } from "@/components/chat/ChatMessage";
 import {
@@ -41,7 +42,7 @@ import {
   fetchAgentState,
 } from "@/lib/api";
 import { subscribeAgentEvents } from "@/lib/agents/agentEventsStream";
-import { loadAgentRun } from "@/lib/agents/runCache";
+import { invalidateAgentRun, loadAgentRun } from "@/lib/agents/runCache";
 import type {
   Agent,
   AgentBankroll,
@@ -58,6 +59,7 @@ import type {
   PositionStatistics,
   RejectedMarket,
   Simulation,
+  ThesisRevision,
 } from "@/lib/types";
 import {
   DecisionCard,
@@ -75,6 +77,7 @@ import {
 } from "@/lib/agents/evidenceFormat";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
+import { capitalLimitUsd } from "@/lib/agents/capital";
 import { polymarketMarketUrl } from "@/lib/markets/polymarketUrl";
 
 const AgentEditPanel = dynamic(
@@ -88,12 +91,10 @@ const ENTER_ACTIONS = new Set(["enter_position"]);
  *  filter and disappeared from every tab. */
 const EXIT_ACTIONS = new Set(["exit_position", "reduce_position"]);
 
-function traceEmptyHint(reason?: string | null): string | undefined {
-  const key = String(reason || "").trim();
-  if (key === "book_review_nothing_open") {
-    return "Reserved book review: nothing was open, so no tools ran.";
-  }
-  return undefined;
+/** A reserved book-worker wake. Its reasoning belongs to the position it
+ *  reviewed (Open / Closed, as a linked version), never to the Skipped list. */
+function isBookRun(row: Pick<RejectedMarket, "event_id">): boolean {
+  return String(row.event_id || "").trim().endsWith(":book");
 }
 
 function humanizeRejectReason(raw: string): string {
@@ -798,7 +799,6 @@ function RejectedRunDetail({
             startedAt={row.started_at ?? row.rejected_at}
             completedAt={row.completed_at}
             eventDetails={row.event_details}
-            emptyHint={traceEmptyHint(row.rejection_reason)}
             sandboxUsage={row.resource_usage}
             prepend={
               !hideStageReasoning ? (
@@ -884,7 +884,6 @@ function OpenRunTrace({
           startedAt={row.started_at ?? row.rejected_at}
           completedAt={row.completed_at}
           eventDetails={row.event_details}
-          emptyHint={traceEmptyHint(row.rejection_reason)}
           sandboxUsage={row.resource_usage}
           prepend={stagePanel}
         />
@@ -1172,13 +1171,14 @@ function deriveBankroll(
     (sum, p) => sum + (p.simulation?.stake_usd ?? 0),
     0,
   );
+  const limit = capitalLimitUsd(starting, realized);
   return {
     starting_capital_usd: starting,
     realized_pnl_usd: realized,
     unrealized_pnl_usd: unrealized,
     deployed_capital_usd: deployed,
-    free_cash_usd: Math.max(0, starting + realized - deployed),
-    total_equity_usd: starting + realized + unrealized,
+    free_cash_usd: Math.max(0, limit - deployed),
+    total_equity_usd: limit,
   };
 }
 
@@ -1368,13 +1368,22 @@ export function AgentTradingPanel({
   const mergeHydratedTrace = useCallback(
     (row: RejectedMarket): RejectedMarket => {
       const hydrated = hydratedRunsRef.current.get(String(row.run_id || ""));
-      return hydrated
-        ? {
-            ...row,
-            ...hydrated,
-            simulation: { ...row.simulation, ...hydrated.simulation },
-          }
-        : row;
+      if (!hydrated) return row;
+      // The trace adds detail. What execution decided comes from the list row,
+      // the newer read: an order can be refused after the trace was loaded.
+      return {
+        ...row,
+        ...hydrated,
+        status: row.status || hydrated.status,
+        rejection_reason: row.rejection_reason || hydrated.rejection_reason,
+        source_goal: row.source_goal || hydrated.source_goal,
+        simulation: {
+          ...row.simulation,
+          ...hydrated.simulation,
+          entry_thesis:
+            row.simulation?.entry_thesis || hydrated.simulation?.entry_thesis,
+        },
+      };
     },
     [],
   );
@@ -1384,8 +1393,7 @@ export function AgentTradingPanel({
       const id = String(runId || "").trim();
       if (!id || hydratedRunIdsRef.current.has(id)) return;
       hydratedRunIdsRef.current.add(id);
-      try {
-        const run = await loadAgentRun(agentId, id);
+      const apply = (run: OrchestratorRun) => {
         const action = String(run.final_action || run.action || "")
           .trim()
           .toLowerCase();
@@ -1396,6 +1404,9 @@ export function AgentTradingPanel({
         setFullRuns((prev) => ({ ...prev, [id]: hydrated }));
         setRejectedMarkets((rows) => rows.map(mergeHydratedTrace));
         setEnteredRuns((rows) => rows.map(mergeHydratedTrace));
+      };
+      try {
+        apply(await loadAgentRun(agentId, id, { onCached: apply }));
       } catch {
         // The slim list remains usable if a historical run was pruned; a
         // position whose own run is gone says so instead of borrowing one.
@@ -1419,15 +1430,43 @@ export function AgentTradingPanel({
       const id = String(runId || "").trim();
       if (!id || hydratedCloseRunIdsRef.current.has(id)) return;
       hydratedCloseRunIdsRef.current.add(id);
-      try {
-        const run = await loadAgentRun(agentId, id);
+      const apply = (run: OrchestratorRun) => {
         const hydrated = runToEventRow(run, { mode: "entered" });
         setCloseRunsByRunId((prev) => ({ ...prev, [id]: hydrated }));
+      };
+      try {
+        apply(
+          await loadAgentRun(agentId, id, {
+            onCached: apply,
+            mayStillChange: true,
+          }),
+        );
       } catch {
         // No linked run — the plain-text exit_reason fallback still renders.
       }
     },
     [agentId],
+  );
+
+  // A position's linked reasoning versions each name the run that made them;
+  // those runs (book-worker revisions) are read on demand, cached by runCache.
+  const loadVersionRun = useCallback(
+    async (runId: string): Promise<RejectedMarket | null> =>
+      runToEventRow(await loadAgentRun(agentId, runId), { mode: "entered" }),
+    [agentId],
+  );
+
+  // Execution finished on a run: drop the stored copy, and re-read it if loaded.
+  const refreshRun = useCallback(
+    async (runId: string) => {
+      if (!runId) return;
+      await invalidateAgentRun(agentId, runId);
+      if (hydratedRunIdsRef.current.delete(runId)) void hydrateRun(runId);
+      if (hydratedCloseRunIdsRef.current.delete(runId)) {
+        void hydrateCloseRun(runId);
+      }
+    },
+    [agentId, hydrateRun, hydrateCloseRun],
   );
 
   const applyBankroll = useCallback(
@@ -1552,7 +1591,10 @@ export function AgentTradingPanel({
       await syncFromServer();
     })();
 
-    const unsubscribe = subscribeAgentEvents(agentId, () => {
+    const unsubscribe = subscribeAgentEvents(agentId, (event) => {
+      if (event.type === "execution_outcome") {
+        void refreshRun(String(event.run_id || ""));
+      }
       void syncFromServer({ silent: true });
     });
 
@@ -1561,7 +1603,7 @@ export function AgentTradingPanel({
       unsubscribe();
       syncFromServerRef.current = () => {};
     };
-  }, [agentId, applyBankroll, mergeHydratedTrace]);
+  }, [agentId, applyBankroll, mergeHydratedTrace, refreshRun]);
 
   // Live Predexon marks: poll every 15s while Markets/Overview is focused;
   // skip ticks when the tab is hidden. IndexedDB write rides on syncFromServer.
@@ -1582,7 +1624,7 @@ export function AgentTradingPanel({
   }, [agentId, workspaceView]);
 
   const skippedEvents = useMemo(
-    () => groupRejectedByEvent(rejectedMarkets),
+    () => groupRejectedByEvent(rejectedMarkets.filter((row) => !isBookRun(row))),
     [rejectedMarkets],
   );
   const eventGroups = skippedEvents;
@@ -1706,6 +1748,25 @@ export function AgentTradingPanel({
     sim?.status === "closed" && sim.exit_run_id
       ? closeRunsByRunId[sim.exit_run_id] || null
       : null;
+  // v1 = entry run, then each book-worker revision. A closed position adds the
+  // run that closed it, so the latest reasoning is always first.
+  const reasoningVersions = useMemo<ThesisRevision[]>(() => {
+    const revisions = sim?.thesis_revisions || [];
+    if (revisions.length < 2) return [];
+    if (sim?.status !== "closed" || !sim.exit_run_id) return revisions;
+    return [
+      ...revisions,
+      {
+        version: Math.max(...revisions.map((r) => Number(r.version))) + 1,
+        run_id: sim.exit_run_id,
+        at: sim.exit_at,
+        thesis: String(
+          sim.exit_criteria_met?.[0]?.summary || sim.exit_reason || "",
+        ),
+        label: "exit",
+      },
+    ];
+  }, [sim]);
   const selectedMarketHref = selectedOpenMarket
     ? marketUrlOf(selectedOpenMarket)
     : null;
@@ -1759,20 +1820,22 @@ export function AgentTradingPanel({
           openDecisionMetrics.contradictingCount,
         )
       : null;
-    // The position stores the side-relative estimate it was opened on, so
-    // Estimated and Edge show even when the entry run is not loaded.
+    // The position stores the side-relative estimate it was opened on, which
+    // its take-profit is set from. It also shows Estimated and Edge when the
+    // entry run is not loaded.
     const stored = Number(sim?.entry_estimated_probability);
     const storedPct =
       sim?.entry_estimated_probability != null && Number.isFinite(stored)
         ? Math.round(stored * 100)
         : null;
     const entry = sidePrice(sim?.entry_price, sim?.side);
-    const estimatedPct = fromRun?.estimated ?? storedPct;
+    const estimatedPct = storedPct ?? fromRun?.estimated;
+    // Edge comes from the same estimate: a run's own edge can describe another
+    // market of a multi-entry run, or the ask it was sized against.
     const edgePct =
-      fromRun?.edgePct ??
-      (storedPct != null && entry != null
+      storedPct != null && entry != null
         ? storedPct - Math.round(entry * 100)
-        : null);
+        : fromRun?.edgePct;
     if (estimatedPct == null && edgePct == null) return null;
     return { estimatedPct, edgePct };
   })();
@@ -1986,11 +2049,6 @@ export function AgentTradingPanel({
                                   <p className="font-mono text-[11px] tabular-nums text-muted-foreground">
                                     {formatWhenShort(group.at)}
                                   </p>
-                                  {String(group.event_id || "").endsWith(":book") ? (
-                                    <span className="shrink-0 text-[10px] font-semibold tracking-wide text-[var(--blue)]">
-                                      Held
-                                    </span>
-                                  ) : null}
                                 </div>
                                 <p
                                   className={cn(
@@ -2137,6 +2195,15 @@ export function AgentTradingPanel({
                             href={selectedMarketHref}
                           />
                         </h2>
+                        {reasoningVersions.length > 1 ? (
+                          <PositionReasoning
+                            className="mt-3"
+                            versions={reasoningVersions}
+                            loadRun={loadVersionRun}
+                            formatWhen={formatWhenShort}
+                            agentObjective={agentObjective}
+                          />
+                        ) : null}
                         {openRun ? (
                           <div className="mt-2 space-y-3">
                             <TriggerEventBlock

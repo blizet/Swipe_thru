@@ -124,7 +124,7 @@ def is_closed(row: dict[str, Any]) -> bool:
 def largest_stake_usd(state: WakeState) -> float | None:
     """The most one entry of this agent could stake, or ``None`` when unknown.
 
-    Equity (starting capital plus banked P&L) times the policy's
+    Equity (starting capital less net realized losses) times the policy's
     ``max_stake_fraction`` — the same per-entry ceiling sizing applies.
     """
     from contracts.agent.scoring_policy import MAX_FRACTION

@@ -705,7 +705,7 @@ def test_the_exposure_ceiling_is_taught_to_roles_that_can_enter_and_stated_live(
     block = prompts.agent_runtime_policy_block(
         make_config(), bankroll=Bankroll(starting_capital_usd=10_000.0, committed_usd=2_000.0)
     )
-    assert "Total exposure ceiling: 5,000.00 USD (50% of equity)" in block
+    assert "Total exposure ceiling: 5,000.00 USD (50% of capital limit)" in block
     assert "room left: 3,000.00 USD" in block
 
 

@@ -3,9 +3,12 @@
 Paper capital is **derived, never stored as a counter**. Three numbers come
 straight off the position rows:
 
-    equity    = starting_capital + Σ realized_pnl_usd   (status='closed')
+    equity    = starting_capital + min(0, Σ realized_pnl_usd)   (status='closed')
     committed = Σ stake_usd                             (status='open')
     available = equity - committed                      (floored at 0)
+
+``equity`` is the agent's capital limit, so banked profit never raises it: only
+net losses move it, and it never exceeds the starting capital.
 
 There is deliberately no balance column anywhere. A decrementing counter would
 drift here for reasons that are all real in this codebase: positions and runs
@@ -27,6 +30,8 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from typing import Any
+
+from contracts.agent.scoring_policy import capital_limit_usd
 
 logger = logging.getLogger(__name__)
 
@@ -67,8 +72,8 @@ class Bankroll:
 
     @property
     def equity_usd(self) -> float:
-        """What the agent is worth: starting capital plus what it has banked."""
-        return round(self.starting_capital_usd + self.realized_pnl_usd, 2)
+        """The capital limit: starting capital, less net losses. Never above it."""
+        return capital_limit_usd(self.starting_capital_usd, self.realized_pnl_usd)
 
     @property
     def available_usd(self) -> float:

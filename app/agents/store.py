@@ -219,7 +219,12 @@ def _sim_position_row(position: SimulatedPosition, *, trading_mode: str = "paper
         "idempotency_key": str(getattr(position, "idempotency_key", "") or ""),
     }
     for key, value in live_fields.items():
-        if value not in (None, ""):
+        # An upsert leaves an omitted column as it was, so an empty value is
+        # left out and cannot erase what another path stored. The one exception
+        # is a take-profit id its caller explicitly cleared (``clear_target_sell``):
+        # without that a cancelled sell would stay recorded for good.
+        cleared = key == "target_sell_order_id" and getattr(position, "_target_cleared", False)
+        if cleared or value not in (None, ""):
             row[key] = value
     return row
 
@@ -1722,6 +1727,7 @@ class AgentRegistry:
         # Enforce registry's user_id — never trust the position's embedded user_id
         position.user_id = self.user_id
         self._store.upsert_simulated_position(position)
+        position._target_cleared = False  # written; a later save must not repeat it
         # ``agent_markets`` also hydrates the process-wide list/get cache. A
         # newly opened position must be visible to the next API/dashboard read,
         # rather than only after its TTL expires.
@@ -1732,6 +1738,7 @@ class AgentRegistry:
         # Enforce registry's user_id — never trust the position's embedded user_id
         position.user_id = self.user_id
         self._store.upsert_simulated_position(position)
+        position._target_cleared = False  # written; a later save must not repeat it
         # Covers close and adjustment patches as well as ordinary updates.
         _invalidate_list_cache(self)
         return position
@@ -1763,6 +1770,8 @@ class AgentRegistry:
         stored = self.find_simulated_position(agent_id=agent_id, condition_id=condition_id)
         merged = {**stored.to_dict(), **patch} if stored is not None else dict(patch)
         position = SimulatedPosition.from_dict(merged)
+        if patch.get("_clear_target_sell"):
+            position.clear_target_sell()
         if status == "closed":
             return self.save_simulated_position(position)
         if stored is not None and stored.status == "open":

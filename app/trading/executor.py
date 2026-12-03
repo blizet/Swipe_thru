@@ -58,6 +58,9 @@ class LocalExecutor:
     async def get_order(self, config: Any, order_id: str) -> OrderRecord | None:
         return await self._service.get_order(config, order_id)
 
+    async def has_open_sell(self, config: Any, token_id: str) -> bool | None:
+        return await self._service.has_open_sell(config, token_id)
+
     async def redeem(self, config: Any, *, condition_id: str) -> bool:
         return await self._service.redeem(config, condition_id=condition_id)
 

@@ -320,4 +320,4 @@ def test_a_partial_sale_does_not_erase_unsold_shares(side, exit_yes) -> None:
     book_partial_exit(held, outcome)
     assert (held.status, held.shares, held.stake_usd, held.realized_pnl_usd) == ('open', 60.0, 24.0, 16.0)
     assert held.lifecycle_events == [{'type': 'partial_exit', 'order_id': 'x1', 'shares': 40.0,
-                                      'cost_usd': 16.0, 'proceeds_usd': 32.0}]
+                                      'cost_usd': 16.0, 'proceeds_usd': 32.0, 'held_before': 100.0}]

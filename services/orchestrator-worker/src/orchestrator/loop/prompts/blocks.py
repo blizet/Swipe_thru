@@ -262,7 +262,7 @@ def _open_book_text(
         head += (
             f", {bankroll.committed_usd:,.0f} USD staked, "
             f"free cash {bankroll.available_usd:,.0f} of "
-            f"{bankroll.equity_usd:,.0f} equity"
+            f"{bankroll.equity_usd:,.0f} capital limit"
         )
 
     if compact:
@@ -289,10 +289,11 @@ def _open_book_text(
         head + ".",
         "Review every one of them, including the ones this event says nothing about.",
         "The \"target/stop\" line below, where present, is that position's own "
-        "stated levels and the reasoning behind them — advisory context you "
-        "wrote for yourself, not an order sitting on the book; nothing closes "
-        "on its own but resolution. Revisable now via \"adjustments\" if your "
-        "read on the market has genuinely changed.",
+        "stated levels and the reasoning behind them. In live trading the target "
+        "rests on the exchange as a sell and the stop is enforced for you; in "
+        "paper trading both are advisory and closing on them is your call. "
+        "Resolution closes a position in both. The stop is revisable now via "
+        "\"adjustments\" if your read on the market has genuinely changed.",
         "",
     ]
 

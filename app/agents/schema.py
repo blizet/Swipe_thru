@@ -232,8 +232,9 @@ def deploy_form_schema() -> dict[str, Any]:
                         "hint": (
                             "Paper capital this agent starts with — any amount above "
                             "zero, no upper cap. It sizes against "
-                            "equity (this plus realized P&L), and every stake is also "
-                            "capped at whatever cash is not already in a position."
+                            "this amount, less any net realized loss (profit never "
+                            "raises it), and every stake is also capped at whatever "
+                            "cash is not already in a position."
                         ),
                     },
                     # The four knobs below are stored and returned but nothing in

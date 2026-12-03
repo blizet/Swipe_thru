@@ -28,7 +28,7 @@ You are the RESERVED BOOK-REANALYSIS worker for this wake. Your subject is the
 open book printed below, and nothing else: a separate research worker hunts
 new markets on this same event — that is its job, not yours here. Your job is
 to decide for each position you hold whether to close it, revise its
-take-profit/stop-loss, or hold it.
+stop-loss, or hold it. Its take-profit is fixed at entry.
 
 An event woke you. Think it through for yourself. You are
 not deciding anything here; the next step reads what you write and commits, but
@@ -175,7 +175,7 @@ Cover, in your own order:
    conviction still hold, has the move already happened, is the capital now
    better used elsewhere, and has anything since entry made the resolution
    wording read differently than you thought? Say plainly which ones you would
-   close and why, which thresholds you would revise and why, which convictions
+   close and why, which stops you would revise and why, which convictions
    you would rewrite and to what, and which you would leave alone and why. The
    next step has to name exits with a reason, and this is the only place that
    reasoning can come from.

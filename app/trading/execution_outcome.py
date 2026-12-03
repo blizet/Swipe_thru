@@ -8,8 +8,9 @@ from contracts.runtime.run import now_iso
 
 
 async def record_outcome(
-    intent: OrderIntentV1, rejected: list[dict[str, str]], *, error: str = ""
+    intent: OrderIntentV1, rejected: list[dict[str, str]], *, error: str = "", status: str = ""
 ) -> dict[str, Any]:
+    """Merge one intent's result onto its run. ``status`` overrides the derived one."""
     actionable = [
         op for op in (intent.operations or []) if op.get("kind") != "reconcile"
     ]
@@ -17,7 +18,7 @@ async def record_outcome(
     all_refused = bool(actionable) and all(
         op.get("operation_id") in refused_ids for op in actionable
     )
-    status = (
+    status = status or (
         "rejected"
         if error or all_refused
         else "partially_rejected"

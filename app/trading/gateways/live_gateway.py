@@ -213,6 +213,9 @@ class LiveGateway:
     async def get_order(self, order_id: str) -> Any:
         return await self._trader.get_order(order_id)
 
+    async def open_orders(self, token_id: str) -> Any:
+        return await self._trader.list_open_orders(token_id)
+
     async def aclose(self) -> None:
         closer = getattr(self._trader, "aclose", None)
         if closer is not None:

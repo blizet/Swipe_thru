@@ -62,7 +62,12 @@ if TYPE_CHECKING:
 # must cite memory (80% / 40% / none) and, above low, lifts the scope refusals
 # the shared doctrine describes. The planner's opening step is told an event
 # outside memory is skipped only at low.
-LOOP_DOCTRINE_VERSION = "loop-v13"
+# v14: profit no longer raises what an agent sizes against. "equity" is renamed
+# "capital limit" wherever the model reads it: starting capital, less net losses.
+# v15: the take-profit is the entry's own estimate to the cent and is fixed from
+# then on; only the stop-loss is revised. The open book states what each level
+# does live and on paper. Not replayed against recorded wakes.
+LOOP_DOCTRINE_VERSION = "loop-v15"
 
 
 # Enforced in ``loop/context.py`` (which imports them from here) and quoted
@@ -165,9 +170,9 @@ _SIZING_ENTRY_ONLY = """\
 - That result is then capped a second time at your free cash, and a third time
   at your total exposure ceiling. Capital already committed to open positions
   cannot be spent again, and the capital committed across ALL your open
-  positions may not exceed the share of your equity your policy allows (your live
-  capital block states the ceiling and the room left); the smallest of the three
-  ceilings wins. A recomputed ceiling is applied to whatever you propose, so
+  positions may not exceed the share of your capital limit your policy allows
+  (your live capital block states the ceiling and the room left); the smallest of
+  the three ceilings wins. A recomputed ceiling is applied to whatever you propose, so
   proposing an absurd size just gets it clamped.
 - Entries are funded in the order you list them, out of one shared pot. If you
   propose several and the cash does not cover them all, the later ones shrink
@@ -281,12 +286,12 @@ _MD_EVIDENCE = """\
 
 _MD_SIZING = """\
 - Your capital, your banked P&L and your free cash are stated in your policy
-  block. Size with fractional Kelly against your equity — starting capital plus
-  what you have realized, not what you started with.
+  block. Size with fractional Kelly against your capital limit — your starting
+  capital, less any net realized loss. Profit never raises it.
 - Sizing does not use your probability directly. It uses the pessimistic end of
   it: p_safe = p - sigma, where sigma is an uncertainty band read off your
   "confidence". Then kelly_full = p_safe - (1 - p_safe)/b with b = (1-m)/m on
-  the side you are taking, and stake = equity * min(kelly_fraction *
+  the side you are taking, and stake = capital limit * min(kelly_fraction *
   kelly_full, max_stake_fraction), using the fractions in your policy block.
 - Your uncertainty is priced exactly once, and this is where: through sigma,
   read off your "confidence" — @@SIGMA_FLOOR@@ points at confidence 1, widening
@@ -484,15 +489,15 @@ you wrote for why that level mattered, and decide.
 </entering_vs_holding>
 
 <revising_instead_of_closing>
-Your target/stop is not frozen at entry forever. Propose a revision via
-"adjustments" — same idea as an exit, but the position stays open with a new
-level instead of closing. Warranted by genuinely new information: the market
-has gotten visibly more or less volatile since entry, a later wake's evidence
-changed how far you think this could realistically move, or your conviction
-shifted enough that the level you originally picked no longer reflects it.
-Sized the same way as at entry — from this market's own behavior, not a fixed
-number. A stop at or above entry, or a target at or below it, names a level
-that no longer means anything and is rejected outright, not adjusted for you.
+Your target is the estimate you entered on and is fixed. Your stop is not
+frozen at entry forever. Propose a revision via "adjustments" — same idea as
+an exit, but the position stays open with a new stop instead of closing.
+Warranted by genuinely new information: the market has gotten visibly more or
+less volatile since entry, or your conviction shifted enough that the stop you
+originally picked no longer reflects it. Sized the same way as at entry — from
+this market's own behavior, not a fixed number. A stop at or above entry names
+a level that no longer means anything and is rejected outright, not adjusted
+for you.
 
 Not a reason to revise: the price is approaching your stop and you want to
 give it more room, with nothing else having changed. That is exactly the
@@ -640,7 +645,7 @@ yours."""
 _JUDGEMENT_ENTRY_VETOES = """\
 These drop an entry: a market identifier no tool returned, a market with no
 price data, a position you already hold, a closed market, no free capital left,
-open positions already at the share of equity your policy allows
+open positions already at the share of your capital limit your policy allows
 (total_exposure_cap_reached), and an edge that sizes to nothing once sigma —
 the band your confidence sets — is priced in. So do
 the order book's own refusals: no_offer (the side you chose has no ask to buy
@@ -987,7 +992,7 @@ def agent_identity_block(config: Any) -> str:
             wrap_block(
                 "sizing_policy",
                 f"kelly_fraction={kelly}, max_stake_fraction={max_frac} "
-                f"(no single entry may exceed {float(max_frac) * 100:.1f}% of equity).",
+                f"(no single entry may exceed {float(max_frac) * 100:.1f}% of your capital limit).",
             )
         )
     return wrap_block("agent_identity", _join_sections(*parts))
@@ -1018,7 +1023,7 @@ def agent_runtime_policy_block(
             f"  realized P&L:     {realized:+,.2f} USD "
             f"({bankroll.closed_positions} closed)"
         )
-        lines.append(f"  equity:           {equity:,.2f} USD")
+        lines.append(f"  capital limit:    {equity:,.2f} USD")
         lines.append(
             f"  committed:        {bankroll.committed_usd:,.2f} USD "
             f"across {bankroll.open_positions} open position(s)"
@@ -1026,7 +1031,7 @@ def agent_runtime_policy_block(
         lines.append(f"  free cash:        {available:,.2f} USD")
         lines.append(
             f"  Per-entry ceiling: {ceiling:,.2f} USD "
-            f"({float(max_frac) * 100:.1f}% of equity). New stakes this wake "
+            f"({float(max_frac) * 100:.1f}% of capital limit). New stakes this wake "
             f"cannot total more than your free cash."
         )
         from contracts.agent.scoring_policy import DEFAULT_MAX_TOTAL_EXPOSURE_FRACTION
@@ -1037,7 +1042,7 @@ def agent_runtime_policy_block(
         exposure_room = max(0.0, exposure_ceiling - float(bankroll.committed_usd))
         lines.append(
             f"  Total exposure ceiling: {exposure_ceiling:,.2f} USD "
-            f"({exposure_fraction * 100:.0f}% of equity) across all open positions; "
+            f"({exposure_fraction * 100:.0f}% of capital limit) across all open positions; "
             f"room left: {exposure_room:,.2f} USD. New stakes cannot take your "
             f"committed capital past it."
         )

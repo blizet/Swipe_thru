@@ -55,8 +55,16 @@ def test_entry_exit_conditions_are_parsed_and_kept(monkeypatch) -> None:
     kept = state.decision.kept_entries[0].exit_conditions
     assert kept == [
         {"type": "stop_loss", "threshold": 0.18, "description": "thesis breaks"},
-        {"type": "take_profit", "threshold": 1.0, "description": ""},
+        # The take-profit is the entry's estimate, whatever the model wrote.
+        {"type": "take_profit", "threshold": 0.55, "description": ""},
     ]
+
+
+def test_an_estimate_under_a_cent_above_the_price_leaves_no_take_profit(monkeypatch) -> None:
+    from orchestrator.loop.vetoes import VETO_NO_TARGET_ROOM
+
+    state = _enter_with(monkeypatch, [entry("0x1", p=0.304, m=0.30, confidence=1.0)])
+    assert state.decision.entries[0].veto_reason == VETO_NO_TARGET_ROOM
 
 
 def test_sizing_follows_the_agents_configured_capital_not_a_constant(monkeypatch) -> None:
@@ -337,7 +345,9 @@ def test_position_adjustment_is_kept_and_bounded_thresholds_pass(monkeypatch) ->
     assert state.decision.adjustments[0].veto_reason == ""
     kept = state.decision.kept_adjustments[0]
     assert kept.exit_conditions == [
-        {"type": "stop_loss", "threshold": 0.20, "description": "widened"}
+        {"type": "stop_loss", "threshold": 0.20, "description": "widened"},
+        # A revision never drops the position's take-profit.
+        {"type": "take_profit", "threshold": 0.45, "description": "tp"},
     ]
     assert kept.entry_price == pytest.approx(0.30)
     assert kept.side == "yes"

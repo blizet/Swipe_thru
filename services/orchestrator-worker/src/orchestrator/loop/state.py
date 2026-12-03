@@ -138,6 +138,37 @@ def _parse_exit_conditions(raw: Any) -> list[dict[str, Any]]:
     return out
 
 
+_MAX_TARGET_PRICE = 0.99
+
+
+def target_from_estimate(estimate: float | None) -> float | None:
+    """An entry's take-profit price: its own estimate, on the venue's cent grid.
+
+    Both are held-side prices, so no YES/NO conversion. Rounded exactly as the
+    screen rounds the estimate it prints beside the target, ``Math.round(p * 100)``
+    on the float product: the target is the percent shown, which is the point.
+    A half that the float product leaves just under (0.285 is 28.4999...) rounds
+    down on both, so changing this alone would put the target a cent off the
+    figure on screen.
+    """
+    if estimate is None:
+        return None
+    return min(_MAX_TARGET_PRICE, math.floor(estimate * 100 + 0.5) / 100)
+
+
+def _with_estimate_target(
+    exit_conditions: list[dict[str, Any]], estimate: float | None
+) -> list[dict[str, Any]]:
+    """Set the take_profit to the estimate. With no estimate the model's stands."""
+    target = target_from_estimate(estimate)
+    if target is None:
+        return exit_conditions
+    return [
+        {**rule, "threshold": target} if rule["type"] == "take_profit" else rule
+        for rule in exit_conditions
+    ]
+
+
 def render_result_full(data: Any) -> str:
     """Render a tool payload completely — no clipping, no elision."""
     if data is None:
@@ -496,10 +527,9 @@ class MarketEntry:
     # Audit only: how reliable, fresh and independent the model says its evidence
     # is, and what it could not verify. Never read by sizing or a veto.
     evidence_quality: str = ""
-    # Optional; empty means "no stated target/stop — ride to resolution". Set
-    # by the model itself from this market's own volatility and its own
-    # conviction, never a fixed formula. Advisory, not mechanically enforced
-    # — see sim.evaluate_exit.
+    # The entry's levels; one missing either is vetoed. The take_profit price
+    # is the entry's estimate (``target_from_estimate``); the stop_loss is the
+    # model's own, from this market's volatility and its conviction.
     exit_conditions: list[dict[str, Any]] = field(default_factory=list)
     # Filled after the loop.
     edge: float | None = None
@@ -574,12 +604,13 @@ class MarketEntry:
             # did not state as YES or NO is never read as YES.
             return None
         stake_f = _finite_or_none(raw.get("stake_usd"))
+        estimate = _unit(raw.get("estimated_probability"))
         return cls(
             condition_id=cid,
             slug=slug,
             question=_clean(raw.get("question")),
             side=side,
-            estimated_probability=_unit(raw.get("estimated_probability")),
+            estimated_probability=estimate,
             market_probability=_unit(raw.get("market_probability")),
             confidence=_unit(raw.get("confidence")),
             max_entry_price=_unit(raw.get("max_entry_price")),
@@ -587,7 +618,9 @@ class MarketEntry:
             proposed_stake_usd=stake_f,
             rationale=_compact(raw.get("rationale"), limit=MAX_MODEL_TEXT_CHARS),
             evidence_quality=_compact(raw.get("evidence_quality"), limit=600),
-            exit_conditions=_parse_exit_conditions(raw.get("exit_conditions")),
+            exit_conditions=_with_estimate_target(
+                _parse_exit_conditions(raw.get("exit_conditions")), estimate
+            ),
             evidence_ids=[
                 _clean(x) for x in (raw.get("evidence_ids") or []) if _clean(x)
             ],
@@ -800,9 +833,12 @@ class PositionAdjustment:
       adjustment that omitted the key silently WIPED the position's
       take_profit/stop_loss, because the write path assigned it unconditionally
       and the schema never required it.
-    * **empty list** — clear them deliberately: the same "ride to resolution"
-      choice available at entry.
-    * **a list** — replace them in full.
+    * **empty list** — clear the stop_loss deliberately.
+    * **a list with a stop_loss** — replace the stop_loss.
+
+    A list with no usable stop_loss (a take_profit alone, a malformed row) is
+    read as absent: only an explicit empty list may remove a stop. The
+    take_profit is fixed at entry (``vetoes.resolve_adjustments``).
     """
 
     # ---- what the model supplies ------------------------------------------
@@ -842,14 +878,13 @@ class PositionAdjustment:
         # Absent is not the same as empty: only an explicitly supplied key
         # may touch the levels. See the class docstring.
         raw_conditions = raw.get("exit_conditions")
+        levels = _parse_exit_conditions(raw_conditions)
+        if raw_conditions != [] and not any(r["type"] == "stop_loss" for r in levels):
+            levels = None
         return cls(
             position_id=pid,
             condition_id=cid,
-            exit_conditions=(
-                _parse_exit_conditions(raw_conditions)
-                if raw_conditions is not None
-                else None
-            ),
+            exit_conditions=levels,
             rationale=_compact(raw.get("rationale"), limit=MAX_MODEL_TEXT_CHARS),
             confidence=_unit(raw.get("confidence")),
             thesis=_compact(raw.get("thesis"), limit=1200),

@@ -779,6 +779,9 @@ export async function fetchAgentState(
   return state;
 }
 
+/** The run is not stored (404). Any other failure is a request that did not work. */
+export class AgentRunNotFoundError extends Error {}
+
 /** Full persisted trace for one run selected in an agent's Markets view. */
 export async function fetchAgentRun(
   agentId: string,
@@ -790,6 +793,9 @@ export async function fetchAgentRun(
   }>(
     `/api/agents/${encodeURIComponent(agentId)}/runs/${encodeURIComponent(runId)}`,
   );
+  if (res.status === 404) {
+    throw new AgentRunNotFoundError(data?.error || "run not found");
+  }
   if (!res.ok || !data?.run) {
     throw new Error(data?.error || `Failed to load agent run (${res.status})`);
   }

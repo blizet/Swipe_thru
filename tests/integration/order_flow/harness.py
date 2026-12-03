@@ -283,8 +283,20 @@ class FakeStore:
     def mark_execution_intent_attempt(self, intent_id: str, *, attempt_count: int, error: str = "") -> None:
         self.intents[intent_id].update(status="pending", attempt_count=attempt_count, last_error=error or None)
 
+    def mark_execution_intent_uncertain(self, intent_id: str, *, attempt_count: int, error: str) -> None:
+        self.intents[intent_id].update(status="reconcile_required", attempt_count=attempt_count, last_error=error)
+
     def get_order_submission(self, key: str) -> dict[str, Any] | None:
         return self.submissions.get(key)
+
+    def list_target_submissions(self, position_id: str, *, user_id: str, agent_id: str) -> list[dict[str, Any]]:
+        return [
+            {"idempotency_key": key, **row} for key, row in self.submissions.items()
+            if key.startswith(f"{position_id}:target:")
+        ]
+
+    def record_order_cancelled(self, key: str, record: dict[str, Any]) -> None:
+        self.submissions[key].update(record=record)
 
     def begin_order_submission(self, key: str, *, user_id: str, agent_id: str, request: dict[str, Any]) -> bool:
         if key in self.submissions:

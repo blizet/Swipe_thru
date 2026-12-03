@@ -772,7 +772,7 @@ async def agent_orchestrator_state(
         logger.warning("wallet reconcile on state failed agent_id=%s: %s", agent_id, exc)
 
     from persistence import get_ledger
-    from contracts.agent.scoring_policy import starting_capital_for
+    from contracts.agent.scoring_policy import capital_limit_usd, starting_capital_for
     from triggers.store import list_user_triggers
     from contracts.runtime.time import TimeCapability
 
@@ -839,6 +839,7 @@ async def agent_orchestrator_state(
     churn = churn_report(positions)
     deployed = sum(float(p.stake_usd or 0) for p in open_pos)
     starting_capital = starting_capital_for(config)
+    capital_limit = capital_limit_usd(starting_capital, realized)
 
     # The stored mark is no longer maintained wake-to-wake (see
     # orchestrator/runtime/settlement.py), so unrealized P&L here must come
@@ -941,8 +942,9 @@ async def agent_orchestrator_state(
                 "realized_pnl_usd": round(realized, 4),
                 "unrealized_pnl_usd": round(unrealized, 4),
                 "deployed_capital_usd": round(deployed, 2),
-                "free_cash_usd": round(max(0.0, starting_capital + realized - deployed), 2),
-                "total_equity_usd": round(starting_capital + realized + unrealized, 2),
+                "free_cash_usd": round(max(0.0, capital_limit - deployed), 2),
+                # The capital limit. Profit is reported in the P&L fields only.
+                "total_equity_usd": capital_limit,
             },
             "decisions": [d.to_dict() for d in decisions],
             "runs": [r.to_dict() for r in runs],

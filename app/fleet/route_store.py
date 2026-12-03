@@ -836,6 +836,26 @@ class SupabaseRouteStore:
         rows = res.json()
         return dict(rows[0]) if rows else None
 
+    def list_target_submissions(self, position_id: str, *, user_id: str, agent_id: str) -> list[dict[str, Any]]:
+        """All target attempts for a position, regardless of price or share count."""
+        # Position ids are generated identifiers, not arbitrary PostgREST patterns.
+        if any(c in position_id for c in "*%,()\\"):
+            raise ValueError("invalid position id for target lookup")
+        with self._http(15.0) as client:
+            res = client.get(self._url("order_submissions"), headers=self._headers,
+                             params={"idempotency_key": f"like.{position_id}:target:*",
+                                     "user_id": f"eq.{user_id}", "agent_id": f"eq.{agent_id}",
+                                     "select": "*"})
+        if res.status_code >= 400:
+            raise RouteStoreError(f"read target submissions failed: {res.status_code}")
+        # ``_`` is a one-character wildcard in LIKE, so the filter can reach
+        # another position's rows. Keep only this position's own.
+        prefix = f"{position_id}:target:"
+        return [
+            dict(row) for row in res.json()
+            if str(row.get("idempotency_key") or "").startswith(prefix)
+        ]
+
     def begin_order_submission(
         self, key: str, *, user_id: str, agent_id: str, request: dict[str, Any]
     ) -> bool:
@@ -861,6 +881,18 @@ class SupabaseRouteStore:
             )
         if res.status_code >= 400 or not res.json():
             raise RouteStoreError(f"save order submission failed: {res.status_code}")
+
+    def record_order_cancelled(self, key: str, record: dict[str, Any]) -> None:
+        """Update an answered order we have since cancelled on the venue."""
+        with self._http(15.0) as client:
+            res = client.patch(
+                self._url("order_submissions"),
+                headers={**self._headers, "Prefer": "return=minimal"},
+                params={"idempotency_key": f"eq.{key}", "status": "eq.submitted"},
+                json={"record": record, "updated_at": _now_iso()},
+            )
+        if res.status_code >= 400:
+            raise RouteStoreError(f"journal order cancel failed: {res.status_code}")
 
     def release_order_submission(self, key: str) -> None:
         """Drop the claim of an order that provably never reached the venue.
@@ -954,11 +986,24 @@ class SupabaseRouteStore:
                 json={**patch, "lease_token": None, "lease_expires_at": None},
             )
         if res.status_code >= 400:
-            raise RouteStoreError(f"finish order commit failed: {res.status_code}")
+            raise RouteStoreError(f"finish order commit failed: {res.status_code} {res.text[:300]}")
 
     def mark_order_commit_attempt(self, idempotency_key: str, *, lease_token: str, error: str = "") -> None:
         self._finish_order_commit(idempotency_key, lease_token,
                                   {"status": "pending", "last_attempt_at": _now_iso(), "last_error": error or None})
+
+    def mark_order_commit_rejected(self, idempotency_key: str, *, lease_token: str, error: str = "") -> None:
+        """Terminal: nothing was bought and the refusal cannot be recorded."""
+        self._finish_order_commit(idempotency_key, lease_token,
+                                  {"status": "rejected", "last_attempt_at": _now_iso(), "last_error": error or None})
+
+    def mark_order_commit_uncertain(self, idempotency_key: str, *, lease_token: str,
+                                    attempt_count: int, error: str, set_aside: bool = False) -> None:
+        """``set_aside`` stops the retries: the owner was told, or could not be."""
+        self._finish_order_commit(idempotency_key, lease_token,
+                                  {"status": "reconcile_required" if set_aside else "pending",
+                                   "uncertain_attempt_count": attempt_count,
+                                   "last_attempt_at": _now_iso(), "last_error": error[:500]})
 
     def mark_order_commit_complete(self, idempotency_key: str, *, lease_token: str) -> None:
         self._finish_order_commit(idempotency_key, lease_token,
@@ -1070,6 +1115,14 @@ class SupabaseRouteStore:
                 "last_error": error or None,
                 "lease_expires_at": None,
             },
+            key_name="intent_id",
+        )
+
+    def mark_execution_intent_uncertain(self, intent_id: str, *, attempt_count: int, error: str) -> None:
+        self._update_outbox_row(
+            "execution_intent_outbox", intent_id,
+            {"status": "reconcile_required", "attempt_count": attempt_count,
+             "last_attempt_at": _now_iso(), "last_error": error[:500], "lease_expires_at": None},
             key_name="intent_id",
         )
 

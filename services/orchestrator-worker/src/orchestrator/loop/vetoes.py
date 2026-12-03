@@ -52,7 +52,7 @@ from typing import Any
 
 from orchestrator.loop import checks
 from orchestrator.loop.grounding import EVIDENCE_ID, MEMORY_ID
-from orchestrator.loop.state import WakeState
+from orchestrator.loop.state import WakeState, target_from_estimate
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +107,9 @@ VETO_ADJUST_WRONG_ROLE = "adjust_wrong_wake_role"
 # take-profit as a resting SELL and enforces the stop on the book worker, so an
 # entry without both has no exit at all but the agent's own later judgement.
 VETO_MISSING_EXIT_LEVELS = "missing_exit_levels"
+# The take-profit is the entry's estimate on the cent grid. An edge under a cent
+# can leave it at or below the price paid, where it would take no profit.
+VETO_NO_TARGET_ROOM = "no_target_room"
 
 # A card marked ``tradeable=False`` is vetoed with the card's own
 # ``not_tradeable_reason``.
@@ -206,6 +209,7 @@ ALL_VETOES = (
     VETO_EXIT_WRONG_ROLE,
     VETO_ADJUST_WRONG_ROLE,
     VETO_MISSING_EXIT_LEVELS,
+    VETO_NO_TARGET_ROOM,
     VETO_STALE_PRICE,
     VETO_OUT_OF_MEMORY_SCOPE,
     VETO_MEMORY_PATH_INVALID,
@@ -637,7 +641,7 @@ def grounding_veto(state: WakeState, entry: Any, market: Any, *, sized: bool = T
     ):
         checks.record_shadow(
             state, checks.OPERATOR_RULE_CAP, entry.market_ref, "operator_size_cap",
-            f"stake {entry.stake_usd} over the operator's cap {cap:.4f} x equity {equity:.2f}",
+            f"stake {entry.stake_usd} over the operator's cap {cap:.4f} x capital limit {equity:.2f}",
         )
 
     market_row = market or {}
@@ -919,6 +923,18 @@ def apply_factual_vetoes(state: WakeState, *, stake_checks: bool = True) -> None
         side = "no" if entry.side == "NO" else "yes"
         if limit is not None and ask is not None and round(held_side_price(ask, side), 6) > limit:
             entry.veto_reason = VETO_ABOVE_MAX_ENTRY_PRICE
+            continue
+
+        # 2d'. Room for the take-profit. An estimate at or below the price has
+        # no edge at all, and sizing names that one (no_sizeable_edge).
+        estimate, target = entry.estimated_probability, target_from_estimate(entry.estimated_probability)
+        price = round(held_side_price(ask, side), 6)
+        if target is not None and target <= price < estimate:
+            entry.veto_reason = VETO_NO_TARGET_ROOM
+            entry.veto_detail = (
+                f"no_target_room: the take-profit is the estimate to the cent "
+                f"({target:.2f}), which is not above the price {price:.4f}"
+            )
             continue
 
         # 2e. The venue's own minimum for this order. It is the market's stated
@@ -1224,8 +1240,10 @@ def _held_path_broken(state: WakeState, real_id: str, position: dict[str, Any]) 
 
 
 def _adds_risk(item: Any, position: dict[str, Any]) -> bool:
-    """Clears the exit levels, or states more conviction than the position has."""
-    if item.exit_conditions is not None and not item.exit_conditions:
+    """Clears the stop_loss, or states more conviction than the position has."""
+    if item.exit_conditions is not None and not any(
+        _lower(r.get("type")) == "stop_loss" for r in item.exit_conditions
+    ):
         return True
     current = position.get("current_conviction")
     try:
@@ -1283,6 +1301,9 @@ def audit_held_reviews(state: WakeState) -> None:
 
 def resolve_adjustments(state: WakeState) -> None:
     """Check each requested exit-plan revision against the book, and bound it.
+
+    A revision moves or clears the stop_loss only. The position's stored
+    take_profit replaces whatever the revision said about it.
 
     Mirrors resolve_exits: same held / unambiguous / still-open / not-a-
     duplicate facts, on a revision instead of a close. The one fact unique to
@@ -1352,7 +1373,7 @@ def resolve_adjustments(state: WakeState) -> None:
             and _adds_risk(item, position)
             and checks.apply(
                 state, item, checks.BROKEN_PATH_REVIEW, VETO_ADJUST_ON_BROKEN_PATH,
-                "adjustment clears the exit levels or raises conviction on a broken-path position",
+                "adjustment clears the stop_loss or raises conviction on a broken-path position",
             )
         ):
             continue
@@ -1373,12 +1394,16 @@ def resolve_adjustments(state: WakeState) -> None:
         # no levels to be out of bounds — vetoing it here would make the
         # thesis unrevisable on any position whose stored plan is empty.
         if item.exit_conditions is not None:
-            bounded = bound_exit_conditions(
-                item.exit_conditions, entry_price=entry_price, side=side
-            )
-            if _exit_conditions_bounds_changed(item.exit_conditions, bounded):
+            stops = [r for r in item.exit_conditions if _lower(r.get("type")) != "take_profit"]
+            bounded = bound_exit_conditions(stops, entry_price=entry_price, side=side)
+            if _exit_conditions_bounds_changed(stops, bounded):
                 item.veto_reason = VETO_ADJUST_OUT_OF_BOUNDS
                 continue
+            item.exit_conditions = stops + [
+                dict(r)
+                for r in position.get("exit_plan") or []
+                if isinstance(r, dict) and _lower(r.get("type")) == "take_profit"
+            ]
 
         seen.add(real_id)
         item.position_id = real_id

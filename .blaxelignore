@@ -45,6 +45,7 @@ tests/
 docs/
 supabase/
 scripts/
+research/
 *.md
 skills-lock.json
 

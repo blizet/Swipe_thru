@@ -522,6 +522,13 @@ async def reconcile_live_agent(
                         continue
             except Exception as exc:  # noqa: BLE001
                 logger.warning("exit price reconcile failed position=%s: %s", position.position_id, exc)
+        from trading.settlement import awaiting_entry_stop
+
+        if awaiting_entry_stop(position):
+            if await _finish_entry_stop(registry, config, position):
+                out["closed"] += 1
+                _notify_close(position, config, source="live_exit")
+            continue
         if await _book_take_profit_fill(registry, config, position):
             out["closed"] += 1
             _notify_close(position, config, source="take_profit")
@@ -532,6 +539,7 @@ async def reconcile_live_agent(
             registry, config, remaining, market_snapshots or {}, out
         )
     await _confirm_wallet_fills(registry, config, remaining, out)
+    await _restore_take_profits(registry, config, remaining)
 
     if out["closed"] or out["deferred"] or out["confirmed"]:
         logger.info(
@@ -543,6 +551,21 @@ async def reconcile_live_agent(
             out["kept"],
         )
     return out
+
+
+async def _restore_take_profits(
+    registry: Any, config: Any, positions: list[SimulatedPosition]
+) -> None:
+    """Place the sell behind any held target that has none. Never raises."""
+    from trading.intent_processor import restore_take_profit
+
+    for position in positions:
+        try:
+            await restore_take_profit(registry, config, position)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "take-profit restore failed position_id=%s: %s", position.position_id, exc
+            )
 
 
 async def _book_take_profit_fill(registry: Any, config: Any, position: SimulatedPosition) -> bool:
@@ -566,23 +589,39 @@ async def _book_take_profit_fill(registry: Any, config: Any, position: Simulated
         return False
     if record is None or not record.fully_filled or record.fill_price is None:
         return False
-    exit_yes = float(yes_price_from_outcome(record.fill_price, normalize_side(position.side)))
-    close_position(
-        position,
-        exit_price=exit_yes,
-        exit_reason="take_profit",
-        exit_criteria_met=[
-            {
-                "type": "take_profit",
-                "summary": "Resting take-profit sell filled on the exchange",
-                "exit_price": exit_yes,
-                "order_id": order_id,
-            }
-        ],
-        cost_bps=0,
+    from trading.settlement import (
+        EXIT_CLOSED,
+        ExitOutcome,
+        apply_exit_outcome,
+        cancel_entry_remainder,
     )
-    position.live_order_status = "closed"
-    position.target_sell_order_id = ""
+
+    # Also adds any fills the buy made since the row was saved, so a sell of
+    # the old count leaves those shares open instead of closing over them.
+    leftover = await cancel_entry_remainder(LocalExecutor(registry), config, position)
+    if leftover:
+        logger.warning("take-profit close position_id=%s: %s", position.position_id, leftover)
+    exit_yes = float(yes_price_from_outcome(record.fill_price, normalize_side(position.side)))
+    before = (position.exit_reason, position.exit_criteria_met)
+    position.exit_reason = "take_profit"
+    position.exit_criteria_met = [
+        {
+            "type": "take_profit",
+            "summary": "Resting take-profit sell filled on the exchange",
+            "exit_price": exit_yes,
+            "order_id": order_id,
+        }
+    ]
+    # Closes the row only when the sell covered every share and the buy is
+    # confirmed stopped; otherwise books the sale and keeps the row open.
+    still_open, _ = apply_exit_outcome(position, ExitOutcome(
+        status=EXIT_CLOSED, exit_price_yes=exit_yes, exit_order_id=order_id,
+        filled_shares=float(record.filled_size), entry_open=leftover,
+    ))
+    if still_open:
+        # Still open: a later close has its own reason, so none is saved with
+        # the row. A sold-out row's event keeps the one it needs.
+        position.exit_reason, position.exit_criteria_met = before
     try:
         registry.save_simulated_position(position)
     except Exception as exc:  # noqa: BLE001
@@ -590,7 +629,34 @@ async def _book_take_profit_fill(registry: Any, config: Any, position: Simulated
             "take-profit close persist failed position_id=%s: %s", position.position_id, exc
         )
         return False
-    return True
+    if still_open:
+        logger.warning("take-profit booked position_id=%s: %s", position.position_id, still_open)
+    return not still_open
+
+
+async def _finish_entry_stop(registry: Any, config: Any, position: SimulatedPosition) -> bool:
+    """Close a row that sold out while its buy still rested, once that buy stops.
+
+    Any shares the buy filled meanwhile are sold first. True when it closed.
+    """
+    from trading.settlement import book_live_exit, sold_out_event
+
+    before = (position.exit_reason, position.exit_criteria_met)
+    sale = sold_out_event(position) or {}
+    if not position.exit_reason:
+        position.exit_reason = sale.get("exit_reason") or None
+        position.exit_criteria_met = list(sale.get("exit_criteria_met") or [])
+    try:
+        reason, _ = await book_live_exit(registry, config, position)
+        if reason:  # shares the buy added are still held: that exit is not this one
+            position.exit_reason, position.exit_criteria_met = before
+        registry.save_simulated_position(position)
+    except Exception as exc:  # noqa: BLE001 - one row must not stop the others
+        logger.warning("entry-stop exit failed position_id=%s: %s", position.position_id, exc)
+        return False
+    if reason:
+        logger.info("position_id=%s still open: %s", position.position_id, reason)
+    return not reason
 
 
 async def _settle_resolved_live(

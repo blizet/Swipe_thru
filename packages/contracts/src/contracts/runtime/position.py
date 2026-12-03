@@ -124,6 +124,37 @@ def decision_view(row: dict[str, Any]) -> dict[str, Any]:
     return view
 
 
+#: ``lifecycle_events`` type of one linked reasoning version of a position.
+#: v1 is the run that opened it; every later version is a book-worker revision
+#: that changed the thesis, conviction or exit plan. Other consumers of
+#: ``lifecycle_events`` filter on their own ``type``/keys, so these ride along.
+THESIS_REVISION = "thesis_revision"
+
+
+def thesis_revisions(events: Any) -> list[dict[str, Any]]:
+    """The reasoning versions in a position's ``lifecycle_events``, oldest first."""
+    return [
+        e for e in events or []
+        if isinstance(e, dict) and e.get("type") == THESIS_REVISION
+    ]
+
+
+def _revision(
+    version: int, *, run_id: str, at: Any, thesis: str, conviction: Any, exit_plan: Any
+) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "type": THESIS_REVISION,
+        "version": version,
+        "run_id": str(run_id or ""),
+        "at": at,
+        "thesis": str(thesis or ""),
+        "conviction": conviction,
+    }
+    if exit_plan is not None:
+        entry["exit_plan"] = list(exit_plan)
+    return entry
+
+
 @dataclass
 class SimulatedPosition:
     user_id: str
@@ -178,6 +209,91 @@ class SimulatedPosition:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+    def clear_target_sell(self) -> None:
+        """Empty the take-profit order id, and say the next save means it.
+
+        A stored row only changes in the columns a save names, and an empty id
+        is normally left out: a snapshot read before another path placed a sell
+        must not erase it. A caller that really emptied the id (it cancelled
+        that sell) clears it here, so the save writes the empty value. Not a
+        field: it is never stored or sent.
+        """
+        self.target_sell_order_id = ""
+        self._target_cleared = True
+
+    def reasoning_versions(self) -> list[dict[str, Any]]:
+        """Linked reasoning versions, oldest first: v1 is the entry run.
+
+        Rows revised before versions were recorded have none stored; they get
+        v1 (the entry) and, when a later run revised the conviction, a v2 that
+        names it, so the panel shows what the row can still prove.
+        """
+        stored = thesis_revisions(self.lifecycle_events)
+        if stored:
+            return stored
+        if not self.conviction_run_id or self.conviction_run_id == self.entry_run_id:
+            return []
+        return [
+            _revision(
+                1, run_id=self.entry_run_id, at=self.entry_at, thesis=self.entry_thesis,
+                conviction=self.entry_confidence, exit_plan=None,
+            ),
+            _revision(
+                2, run_id=self.conviction_run_id, at=self.conviction_updated_at,
+                thesis=self.current_thesis, conviction=self.current_conviction,
+                exit_plan=self.exit_plan,
+            ),
+        ]
+
+    def revised_events(
+        self,
+        *,
+        run_id: str,
+        at: Any,
+        thesis: str | None = None,
+        conviction: Any = None,
+        exit_plan: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]] | None:
+        """``lifecycle_events`` with this revision added, or ``None`` if it changes nothing.
+
+        ``None`` for a field means "leave it alone". Two revisions by the same
+        run (an adjust per position in one wake, or a replay) are one version.
+        Call before the position's own fields are overwritten: the first
+        revision seeds v1 from the entry values still on the row.
+        """
+        new_thesis = (thesis or "").strip() or self.current_thesis or self.entry_thesis
+        new_conviction = self.current_conviction if conviction is None else conviction
+        new_plan = self.exit_plan if exit_plan is None else list(exit_plan)
+        if (
+            new_thesis == (self.current_thesis or self.entry_thesis)
+            and new_conviction == self.current_conviction
+            and new_plan == self.exit_plan
+        ):
+            return None
+        events = list(self.lifecycle_events or [])
+        seen = thesis_revisions(events)
+        if not seen:
+            seen = self.reasoning_versions()
+            if not seen:
+                seen = [
+                    _revision(
+                        1, run_id=self.entry_run_id, at=self.entry_at,
+                        thesis=self.entry_thesis, conviction=self.entry_confidence,
+                        exit_plan=self.exit_plan,
+                    )
+                ]
+            events.extend(seen)
+        entry = _revision(
+            len(seen) + 1, run_id=run_id, at=at, thesis=new_thesis,
+            conviction=new_conviction, exit_plan=new_plan,
+        )
+        last = seen[-1]
+        if run_id and last.get("run_id") == run_id and last.get("version", 0) > 1:
+            entry["version"] = last["version"]
+            events = [e for e in events if e is not last]
+        events.append(entry)
+        return events
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "SimulatedPosition":
@@ -302,4 +418,9 @@ class SimulatedPosition:
         ):
             if value not in (None, "", 0):
                 payload["simulation"][key] = value
+        # Linked reasoning versions (v1 = entry run). Only once a revision exists,
+        # so a position never revised keeps its payload byte-identical.
+        versions = self.reasoning_versions()
+        if len(versions) > 1:
+            payload["simulation"]["thesis_revisions"] = versions
         return payload

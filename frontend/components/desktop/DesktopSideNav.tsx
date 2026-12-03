@@ -980,8 +980,8 @@ export function AppSidebar({ active }: AppSidebarProps) {
           <button
             type="button"
             onClick={() => openTrial()}
-            title="Sign in (20,000 CP for new accounts)"
-            aria-label="Sign in (20,000 CP for new accounts)"
+            title="Sign in (up to $100 for new accounts)"
+            aria-label="Sign in (up to $100 for new accounts)"
             className="flex size-9 shrink-0 items-center justify-center rounded-none border-[2px] border-solid border-[#0B0B0C] bg-[#48A8D0] text-[#0B0B0C] shadow-none transition-colors hover:bg-[#3A96BC]"
           >
             <Sparkles className="size-4" aria-hidden="true" />
@@ -1387,11 +1387,11 @@ export function AppSidebar({ active }: AppSidebarProps) {
           <button
             type="button"
             onClick={() => openTrial()}
-            className="flex w-full items-center justify-center gap-2 rounded-none border-[2px] border-solid border-[#0B0B0C] bg-[#48A8D0] px-3 py-2 text-[13.5px] font-semibold text-[#0B0B0C] shadow-none transition-colors hover:bg-[#3A96BC]"
+            className="flex w-full items-center justify-center gap-2 whitespace-nowrap rounded-none border-[2px] border-solid border-[#0B0B0C] bg-[#48A8D0] px-3 py-2 text-[13.5px] font-semibold text-[#0B0B0C] shadow-none transition-colors hover:bg-[#3A96BC]"
           >
             Sign in
             <span className="rounded-full bg-black/10 px-2 py-0.5 text-[11px] font-medium">
-              20,000 CP for new accounts
+              Up to $100 for new accounts
             </span>
           </button>
         </div>

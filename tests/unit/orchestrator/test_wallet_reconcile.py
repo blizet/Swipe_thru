@@ -703,7 +703,7 @@ def test_a_filled_resting_take_profit_is_booked_at_its_fill(monkeypatch) -> None
 
     from agents.wallet_reconcile import reconcile_live_agent
 
-    filled = SimpleNamespace(fully_filled=True, fill_price=Decimal("0.70"))
+    filled = SimpleNamespace(fully_filled=True, fill_price=Decimal("0.70"), filled_size=Decimal(10))
     monkeypatch.setattr(
         "trading.executor.LocalExecutor", lambda registry: _FakeVenue(order=filled)
     )
@@ -936,6 +936,72 @@ def test_an_adjustment_without_a_thesis_falls_back_to_its_rationale() -> None:
     book_paper_intent(registry, config, intent)
 
     assert registry.rows["sim-1"].current_thesis == "volatility picked up since entry [ev-2]"
+
+
+def _adjust_intent(run_id: str, **fields: object):
+    from contracts.runtime.orders import OrderIntentV1
+
+    return OrderIntentV1(
+        intent_id=f"execution-{run_id}",
+        user_id="u1",
+        agent_id="agent-1",
+        trading_mode="paper",
+        context={"run_id": run_id, "as_of": f"2026-12-0{run_id[-1]}T00:00:00Z"},
+        operations=[
+            {
+                "operation_id": f"adjust-{run_id}",
+                "kind": "adjust",
+                "position_id": "sim-1",
+                "condition_id": "0x9",
+                **fields,
+            }
+        ],
+    )
+
+
+def test_each_thesis_revision_adds_one_linked_reasoning_version() -> None:
+    """v1 is the entry run; a book-worker revision is v2, the next is v3."""
+    from agents.settlement import book_paper_intent
+
+    config = type("Cfg", (), {"user_id": "u1", "agent_id": "agent-1", "scoring_policy": None})()
+    held = SimulatedPosition(
+        user_id="u1", agent_id="agent-1", condition_id="0x9", side="yes",
+        stake_usd=100.0, entry_price=0.30, position_id="sim-1",
+        entry_thesis="the strait closes", entry_run_id="run-entry", entry_confidence=0.6,
+        current_conviction=0.6,
+    )
+    registry = _BookRegistry([held])
+
+    book_paper_intent(registry, config, _adjust_intent("run-2", thesis="talks stalled", confidence=0.7))
+    book_paper_intent(registry, config, _adjust_intent("run-3", thesis="talks collapsed"))
+    # Same state again, and a restatement by another run: no new version.
+    book_paper_intent(registry, config, _adjust_intent("run-4", thesis="talks collapsed"))
+
+    versions = registry.rows["sim-1"].reasoning_versions()
+    assert [(v["version"], v["run_id"], v["thesis"]) for v in versions] == [
+        (1, "run-entry", "the strait closes"),
+        (2, "run-2", "talks stalled"),
+        (3, "run-3", "talks collapsed"),
+    ]
+    assert versions[2]["conviction"] == 0.7
+    payload = registry.rows["sim-1"].to_market_panel_dict()["simulation"]
+    assert [v["version"] for v in payload["thesis_revisions"]] == [1, 2, 3]
+
+
+def test_a_position_never_revised_keeps_its_payload_unchanged() -> None:
+    held = SimulatedPosition(
+        user_id="u1", agent_id="agent-1", condition_id="0x9", entry_run_id="run-entry",
+    )
+    assert "thesis_revisions" not in held.to_market_panel_dict()["simulation"]
+
+
+def test_a_row_revised_before_versions_were_stored_still_shows_v1_and_the_latest() -> None:
+    held = SimulatedPosition(
+        user_id="u1", agent_id="agent-1", condition_id="0x9", entry_run_id="run-entry",
+        entry_thesis="old", current_thesis="new", conviction_run_id="run-late",
+    )
+    versions = held.to_market_panel_dict()["simulation"]["thesis_revisions"]
+    assert [(v["version"], v["run_id"]) for v in versions] == [(1, "run-entry"), (2, "run-late")]
 
 
 def test_a_confirmed_wallet_fill_does_not_keep_the_unfilled_requested_stake() -> None:

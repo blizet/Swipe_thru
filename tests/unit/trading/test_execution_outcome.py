@@ -77,6 +77,152 @@ def test_refusal_is_durable_and_visible_without_changing_research_action(
     )
 
 
+def test_a_refused_entry_on_the_sandbox_order_route_is_recorded_on_its_run(tmp_path, monkeypatch):
+    """Regression: the old ``entry`` route dropped a venue refusal silently."""
+    from api.routers.internal_trading import _commit_live_entry
+    from trading.domain.models import OrderRecord
+    from trading.domain.order_state import OrderStatus
+
+    ledger = JsonFileLedger(tmp_path)
+    ledger._write("runs", [{"run_id": "r", "user_id": "u", "agent_id": "a"}])
+    monkeypatch.setattr("persistence.get_ledger", lambda: ledger)
+    monkeypatch.setattr(
+        "notifications.telegram_delivery.schedule_execution_rejection", lambda *a, **kw: None
+    )
+    record = OrderRecord(
+        id="o1", token_id="t1", condition_id="0x1", side="BUY", size=10,
+        status=OrderStatus.FAILED, correlation_id="c1", raw={"message": "no liquidity"},
+    )
+    asyncio.run(
+        _commit_live_entry(
+            registry=SimpleNamespace(list_simulated_positions=lambda **kw: []),
+            config=SimpleNamespace(user_id="u", agent_id="a"),
+            record=record, requested=10,
+            position_raw={"condition_id": "0x1", "idempotency_key": "k"},
+            trigger_id="t", run_id="r", conviction=None,
+        )
+    )
+    outcome = ledger.get_run_by_id("u", "a", "r").execution_outcome
+    assert (outcome["status"], outcome["intent_id"]) == ("rejected", "k")
+    assert "no liquidity" in outcome["error"]
+
+
+def test_a_take_profit_refused_at_entry_books_no_sell_and_is_reported(tmp_path, monkeypatch):
+    """Regression: the dead sell's id was booked as the resting take-profit."""
+    from api.routers.internal_trading import _commit_live_entry
+    from trading.domain.models import OrderRecord
+    from trading.domain.order_state import OrderStatus
+
+    ledger = JsonFileLedger(tmp_path)
+    ledger._write("runs", [{"run_id": "r", "user_id": "u", "agent_id": "a"}])
+    dead = OrderRecord(
+        id="s1", exchange_order_id="dead", token_id="t1", condition_id="0x1", side="SELL",
+        size=10, status=OrderStatus.FAILED, correlation_id="c2", raw={"message": "bad tick"},
+    )
+
+    async def sell(*a, **kw):
+        return dead
+
+    monkeypatch.setattr("persistence.get_ledger", lambda: ledger)
+    monkeypatch.setattr("trading.executor.LocalExecutor", lambda registry: SimpleNamespace(execute_order=sell))
+    monkeypatch.setattr("agents.lifecycle.push_current_open_positions", lambda *a, **kw: True)
+    for name in ("schedule_execution_rejection", "schedule_payload_notifications"):
+        monkeypatch.setattr(f"notifications.telegram_delivery.{name}", lambda *a, **kw: None)
+    saved: list[dict] = []
+    bought = OrderRecord(
+        id="o1", exchange_order_id="x1", token_id="t1", condition_id="0x1", side="BUY", size=10,
+        filled_size=10, avg_fill_price=0.5, status=OrderStatus.MATCHED, correlation_id="c1",
+    )
+    asyncio.run(
+        _commit_live_entry(
+            registry=SimpleNamespace(
+                list_simulated_positions=lambda **kw: [], apply_position_patch=saved.append
+            ),
+            config=SimpleNamespace(user_id="u", agent_id="a"),
+            record=bought, requested=10,
+            position_raw={
+                "condition_id": "0x1", "token_id": "t1", "idempotency_key": "k",
+                "exit_plan": [{"type": "take_profit", "threshold": 0.8}],
+            },
+            trigger_id="t", run_id="r", conviction=None,
+        )
+    )
+    assert saved[0]["target_sell_order_id"] == ""
+    outcome = ledger.get_run_by_id("u", "a", "r").execution_outcome
+    assert outcome["status"] == "partially_rejected"
+    assert "no take-profit sell is resting" in outcome["error"]
+
+
+@pytest.mark.parametrize(
+    "created_at, closed", [("2020-01-01T00:00:00Z", True), ("2999-01-01T00:00:00Z", False)]
+)
+def test_a_refused_order_whose_run_never_appears_stops_retrying(monkeypatch, created_at, closed):
+    """Regression: the row went back to pending for ever."""
+    from api.routers import internal_trading
+    from trading.domain.models import OrderRecord
+    from trading.domain.order_state import OrderStatus
+
+    marks: list[str] = []
+    order = {
+        "token_id": "t1", "condition_id": "0x1", "side": "BUY", "price": "0.5", "size": "10",
+        "idempotency_key": "k",
+    }
+    row = {
+        "user_id": "u", "agent_id": "a", "order_request": order, "created_at": created_at,
+        "entry": {"position": {"condition_id": "0x1"}, "run_id": "gone"}, "lease_token": "l",
+    }
+    store = SimpleNamespace(
+        list_pending_order_commits=lambda **kw: [{"idempotency_key": "k"}],
+        claim_order_commit=lambda key: row,
+        mark_order_commit_attempt=lambda *a, **kw: marks.append("retry"),
+        mark_order_commit_rejected=lambda *a, **kw: marks.append("rejected"),
+    )
+
+    async def execute(*a, **kw):
+        return OrderRecord(
+            id="o1", token_id="t1", condition_id="0x1", side="BUY", size=10,
+            status=OrderStatus.FAILED, correlation_id="c1",
+        )
+
+    async def commit(**kw):
+        raise ValueError("execution outcome has no matching run")
+
+    monkeypatch.setattr("fleet.route_store.get_route_store", lambda **kw: store)
+    monkeypatch.setattr("agents.store.AgentRegistry", lambda *a, **kw: SimpleNamespace(get=lambda _: object()))
+    monkeypatch.setattr("trading.executor.LocalExecutor", lambda registry: SimpleNamespace(execute_order=execute))
+    monkeypatch.setattr(internal_trading, "_commit_live_entry", commit)
+    asyncio.run(internal_trading._process_pending_order_commits())
+    assert marks == (["rejected"] if closed else ["retry"])
+
+
+@pytest.mark.parametrize("previous", [0, 2, 97319])
+def test_uncertain_order_is_quarantined_after_three_attempts(monkeypatch, previous):
+    from api.routers import internal_trading
+    from trading.submissions import SubmissionUncertain
+
+    saved = []
+    row = {
+        "user_id": "u", "agent_id": "a", "lease_token": "l",
+        "order_request": {"token_id": "t", "side": "BUY", "size": "10", "idempotency_key": "k"},
+        "entry": {"position": {}}, "uncertain_attempt_count": previous,
+    }
+    store = SimpleNamespace(
+        list_pending_order_commits=lambda **kw: [{"idempotency_key": "k"}],
+        claim_order_commit=lambda key: row,
+        mark_order_commit_uncertain=lambda key, **kw: saved.append((key, kw)),
+    )
+
+    async def execute(*args, **kwargs):
+        raise SubmissionUncertain("venue outcome unknown")
+
+    monkeypatch.setattr("fleet.route_store.get_route_store", lambda **kw: store)
+    monkeypatch.setattr("agents.store.AgentRegistry", lambda *a, **kw: SimpleNamespace(get=lambda _: object()))
+    monkeypatch.setattr("trading.executor.LocalExecutor", lambda registry: SimpleNamespace(execute_order=execute))
+    asyncio.run(internal_trading._process_pending_order_commits())
+    assert saved[0][0] == "k"
+    assert saved[0][1]["attempt_count"] == previous + 1
+
+
 def test_execution_update_cannot_change_another_agents_run(tmp_path):
     ledger = JsonFileLedger(tmp_path)
     ledger._write("runs", [{"run_id": "r", "user_id": "u", "agent_id": "a"}])

@@ -423,8 +423,8 @@ def clamp_stake(
     Three independent ceilings, the smallest of which wins:
 
     - **Kelly against equity.** Fractional Kelly on the agent's own numbers,
-      capped at ``max_stake_fraction`` of equity (starting capital plus banked
-      P&L). This is the "how much *should* I risk" ceiling.
+      capped at ``max_stake_fraction`` of equity (starting capital less net
+      realized losses; profit never raises it). This is the "how much *should* I risk" ceiling.
     - **Free cash.** Capital already committed to open positions cannot be
       spent again. This is the "how much *can* I risk" ceiling.
     - **Total exposure.** ``max_total_exposure_fraction`` of equity is the most
@@ -454,7 +454,7 @@ def clamp_stake(
     exposure_fraction = (
         DEFAULT_MAX_TOTAL_EXPOSURE_FRACTION if _tf is None else float(_tf)
     )
-    # An agent whose losses exceed its starting capital has negative equity.
+    # A caller may hand in negative equity.
     # Floor it: a negative bankroll would otherwise flow through Kelly into a
     # negative stake, which downstream reads as "no stake given" and
     # substitutes a flat default — a phantom position out of a bankrupt agent.

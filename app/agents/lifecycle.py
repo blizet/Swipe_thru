@@ -84,9 +84,9 @@ def config_snapshot(config: AgentConfig) -> dict[str, Any]:
 def open_positions_state_payload(config: AgentConfig) -> dict[str, Any]:
     """Load open positions and banked P&L once (provision / reseed).
 
-    The realized totals ride along so the sandbox can size against equity
-    rather than against starting capital — without them a profitable agent
-    would keep betting as though it had never won anything.
+    The realized totals ride along because net losses lower the capital limit
+    the sandbox sizes against — without them an agent that has lost money would
+    keep betting as though it had not.
     """
     payload: dict[str, Any] = {
         "agent_id": config.agent_id,
@@ -125,7 +125,7 @@ def open_positions_state_payload(config: AgentConfig) -> dict[str, Any]:
 
     # Banked P&L gets its own guard for the same reason: it used to share the
     # try above, so a positions failure silently reset equity to starting
-    # capital and a profitable agent would size as if it had never won.
+    # capital and a losing agent would size as if it had never lost.
     try:
         summary = registry.realized_summary(agent_id=config.agent_id) or {}
         payload["realized_pnl_usd"] = float(summary.get("realized_pnl_usd") or 0.0)
@@ -278,7 +278,23 @@ def _sync_provider_snapshot(link: Any, data: dict[str, Any] | None, enabled: boo
     link.raw_config = raw
 
 
-def disable_agent_provider_strategies(user_id: str, agent_id: str) -> None:
+def _provider_auth_rejected(exc: BaseException) -> bool:
+    """The provider refused our platform token (HTTP 401/403).
+
+    That is a server credential problem, never something the agent owner did,
+    and it affects every agent at once.
+    """
+    return getattr(exc, "status_code", None) in (401, 403)
+
+
+PROVIDER_AUTH_USER_MESSAGE = (
+    "The trigger provider rejected Conduence's service credentials, so your "
+    "trigger restore did not finish. Your agent remains paused, but some triggers "
+    "may already be enabled again. This needs a fix on the Conduence side, so please contact support."
+)
+
+
+def disable_agent_provider_strategies(user_id: str, agent_id: str) -> int:
     """Switch this agent's NewsLiquid strategies OFF. Best-effort, never raises.
 
     Pause flips NewsLiquid's own Enable Strategy switch instead of deleting, so
@@ -287,10 +303,14 @@ def disable_agent_provider_strategies(user_id: str, agent_id: str) -> None:
     re-creates it. Any other failure is logged and leaves the id in place:
     the dispatcher mapping is already gone, so a strategy that stays enabled
     fires into the void, never a live wake, and resume's enable is idempotent.
+
+    Returns how many strategies the provider failed to disable (404 is not a
+    failure), so the caller can report it. Pause still succeeds regardless.
     """
     from clients.newsliquid import NewsLiquidTriggerError, set_trigger_enabled
     from triggers.store import trigger_store
 
+    failures = 0
     try:
         store = trigger_store()
         for link in store.list_for_user(user_id):
@@ -305,13 +325,16 @@ def disable_agent_provider_strategies(user_id: str, agent_id: str) -> None:
                     if exc.status_code == 404:
                         link.newsliquid_strategy_id = None
                     else:
-                        logger.warning(
+                        failures += 1
+                        log = logger.error if _provider_auth_rejected(exc) else logger.warning
+                        log(
                             "news liquid strategy disable failed id=%s agent=%s: %s",
                             sid,
                             agent_id,
                             exc,
                         )
                 except Exception as exc:  # noqa: BLE001 - best effort by contract
+                    failures += 1
                     logger.warning(
                         "news liquid strategy disable failed id=%s agent=%s: %s",
                         sid,
@@ -324,6 +347,8 @@ def disable_agent_provider_strategies(user_id: str, agent_id: str) -> None:
         logger.warning(
             "agent provider strategy disable failed agent=%s: %s", agent_id, exc
         )
+        failures += 1
+    return failures
 
 
 def restore_agent_provider_strategies(
@@ -642,7 +667,11 @@ async def pause_agent_runtime(
     # from the teardown above, so a disable that fails merely leaves a strategy
     # that fires into the void — never a live wake. Best-effort: resume
     # re-enables the same strategies.
-    disable_agent_provider_strategies(config.user_id, config.agent_id)
+    disable_failures = disable_agent_provider_strategies(config.user_id, config.agent_id)
+    if disable_failures:
+        # Pause itself stands (the dispatcher mapping is gone, so nothing wakes),
+        # but a strategy left enabled at the provider must be visible to ops.
+        incr("agent_pause_provider_disable_failed")
     incr("agent_pause_transitions")
     return config, None, True
 
@@ -673,6 +702,14 @@ async def resume_agent_runtime(
             config.user_id, config.agent_id, list(config.enabled_triggers or [])
         )
     except Exception as exc:  # noqa: BLE001
+        if _provider_auth_rejected(exc):
+            logger.error(
+                "resume trigger restore rejected by provider auth agent=%s: %s",
+                config.agent_id,
+                exc,
+            )
+            incr("agent_resume_provider_auth_rejected")
+            return config, PROVIDER_AUTH_USER_MESSAGE, False
         logger.warning("resume trigger restore failed agent=%s: %s", config.agent_id, exc)
         return config, f"could not restore triggers: {exc}", False
 

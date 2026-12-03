@@ -161,23 +161,58 @@ def _seam_target_exists() -> bool:
     return "Account" in getattr(create, "__code__").co_names
 
 
-def failed_before_send(exc: BaseException) -> bool:
-    """True when ``exc`` is a signing failure: raised while the order was being signed.
+def venue_refusal(exc: BaseException) -> str | None:
+    """The reason when the order was refused outright, so none of it exists.
 
-    Signing comes before the POST, so such an error means no byte of the order
-    reached the venue and it is safe to try again. Walks only ``__cause__`` (an
+    The venue answers a refused order (balance, allowance, size, price) with a
+    4xx, which the SDK raises; the SDK's own checks raise before anything is
+    posted. A timeout, a dropped connection, a 5xx or an unreadable reply stay
+    uncertain, and so does a "duplicate" refusal: that order is already there.
+    A 401 is not about the order but about who sent it (see
+    ``failed_before_send``). A 403 can be a geoblock or a restricted account,
+    which no retry clears, so it is a refusal: reported, not resent forever.
+    """
+    from polymarket.errors import (
+        InsufficientAllowanceError,
+        InsufficientLiquidityError,
+        RequestRejectedError,
+        UserInputError,
+    )
+
+    reason = str(exc) or type(exc).__name__
+    if isinstance(exc, (UserInputError, InsufficientAllowanceError, InsufficientLiquidityError)):
+        return reason
+    if (
+        isinstance(exc, RequestRejectedError)
+        and exc.status in {400, 403, 422}
+        and "duplicat" not in reason.lower()
+    ):
+        return reason
+    return None
+
+
+def failed_before_send(exc: BaseException) -> bool:
+    """True when ``exc`` means the order never reached the book and may be sent again.
+
+    A signing failure comes before the POST, so no byte of the order reached the
+    venue; a rate-limited request is turned away unprocessed, and so is one the
+    venue answers 401 (expired or rotated credentials): it never looked at the
+    order. A 403 is not here: it may be a geoblock that never clears. Walks only ``__cause__`` (an
     explicit ``raise ... from``), never ``__context__``, so an unrelated error
     that merely happened during another one's handling is not taken for one.
     Anything else, a timeout above all, is left uncertain: the order may exist.
     """
     from clients.privy import PrivyError
+    from polymarket.errors import RateLimitError, RequestRejectedError
     from polymarket.errors import SigningError as SdkSigningError
     from trading.signers import SigningError
 
     seen: set[int] = set()
     current: BaseException | None = exc
     while current is not None and id(current) not in seen and len(seen) < 8:
-        if isinstance(current, (SigningError, SdkSigningError, PrivyError)):
+        if isinstance(current, (SigningError, SdkSigningError, PrivyError, RateLimitError)):
+            return True
+        if isinstance(current, RequestRejectedError) and current.status == 401:
             return True
         seen.add(id(current))
         current = current.__cause__
@@ -212,6 +247,8 @@ class PolymarketMarketReader(Protocol):
 @runtime_checkable
 class PolymarketTrader(PolymarketMarketReader, Protocol):
     async def get_order(self, order_id: str) -> Any: ...
+
+    async def list_open_orders(self, token_id: str) -> Any: ...
 
     async def place_limit_order(
         self,
@@ -411,6 +448,10 @@ class UnifiedClientAdapter:
         if size > 0 and abs(size - order.size_matched) <= Decimal("0.000001"):
             raw["average_price"] = str(notional / size)
         return raw
+
+    async def list_open_orders(self, token_id: str) -> Any:
+        """The first page of this account's open orders on one token."""
+        return await self._trader().list_open_orders(token_id=token_id).first_page()
 
     async def place_limit_order(
         self,

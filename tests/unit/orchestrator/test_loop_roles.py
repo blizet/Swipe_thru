@@ -796,22 +796,39 @@ def test_a_conviction_only_adjustment_does_not_wipe_the_exit_plan(monkeypatch) -
     assert intent["context"]["run_id"] == state.run_id
 
 
-def test_an_empty_exit_conditions_list_still_clears_the_levels(monkeypatch) -> None:
-    """The deliberate "ride it to resolution" choice stays expressible."""
+def test_an_empty_exit_conditions_list_clears_the_stop_but_not_the_target(monkeypatch) -> None:
+    """Dropping the stop stays expressible; the take-profit is fixed at entry."""
     from orchestrator.loop.record import build_run_payload
 
     state = _adjust_wake(
         monkeypatch,
         {"position_id": "sim-1", "condition_id": "0x9", "exit_conditions": []},
     )
-    assert state.decision.kept_adjustments[0].exit_conditions == []
+    target = [{"type": "take_profit", "threshold": 0.45, "description": "tp"}]
+    assert state.decision.kept_adjustments[0].exit_conditions == target
 
     op = next(
         op
         for op in build_run_payload(state).execution_intent["operations"]
         if op["kind"] == "adjust"
     )
-    assert op["exit_conditions"] == []
+    assert op["exit_conditions"] == target
+
+
+@pytest.mark.parametrize(
+    "levels",
+    [
+        [{"type": "take_profit", "threshold": 0.7}],
+        [{"type": "stop_loss", "threshold": "low"}],
+    ],
+)
+def test_a_revision_with_no_usable_stop_leaves_the_levels_alone(monkeypatch, levels) -> None:
+    """Regression: a take-profit-only revision silently removed the stop-loss."""
+    state = _adjust_wake(
+        monkeypatch,
+        {"position_id": "sim-1", "condition_id": "0x9", "exit_conditions": levels},
+    )
+    assert state.decision.kept_adjustments[0].exit_conditions is None
 
 
 # ---------------------------------------------------------------------------

@@ -29,6 +29,17 @@ def _config(name: str = "Bob") -> AgentConfig:
     )
 
 
+def test_a_cleared_take_profit_id_is_written_once_not_on_every_later_save(registry) -> None:
+    from contracts.runtime.position import SimulatedPosition
+
+    position = SimulatedPosition(
+        user_id="sb-test-user", agent_id="a", condition_id="0x1", target_sell_order_id="x1"
+    )
+    position.clear_target_sell()
+    registry.save_simulated_position(position)
+    assert position._target_cleared is False
+
+
 def test_registry_create_list_roundtrip(registry) -> None:
     created = registry.create(_config())
     agents = registry.list_agents()
@@ -331,12 +342,14 @@ class _ScriptedExitOutcome:
         filled_shares=None,
         exit_order_id="",
         reason="",
+        entry_open="",
     ):
         self.status = status
         self.exit_price_yes = exit_price_yes
         self.filled_shares = filled_shares
         self.exit_order_id = exit_order_id
         self.reason = reason
+        self.entry_open = entry_open
 
     @property
     def is_closed(self) -> bool:

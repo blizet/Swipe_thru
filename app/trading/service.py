@@ -702,6 +702,23 @@ class TradingService:
             return False
         return True
 
+    async def has_open_sell(self, config: Any, token_id: str) -> bool | None:
+        """Whether a SELL rests on this token; ``None`` when that cannot be told."""
+        self._assert_agent_may_trade(config, stake_usd=None)
+        try:
+            page = await self._run_on_session(
+                config,
+                lambda gateway: asyncio.wait_for(
+                    gateway.open_orders(token_id), timeout=clob_timeout_s()
+                ),
+            )
+            if any(str(order.side).upper() == "SELL" for order in page.items):
+                return True
+            return None if page.has_more else False
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("open orders read failed agent_id=%s: %s", config.agent_id, exc)
+            return None
+
     async def get_order(self, config: Any, order_id: str) -> OrderRecord | None:
         _assert_polymarket_id(order_id, "order")
         self._assert_agent_may_trade(config, stake_usd=None)

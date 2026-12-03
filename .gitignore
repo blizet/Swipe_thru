@@ -126,6 +126,8 @@ yarn-error.log*
 *.bench.json
 *.prof
 _scratch/
+# Downloaded market data and generated research output (large; local only)
+research/coins/out/
 # gitleaks scan reports (may echo secret context even with --redact)
 gitleaks.json
 gitleaks-report*.json

@@ -210,6 +210,87 @@ class TestTargetSell:
         assert "target_sell_order_id" not in patches[-1]
 
 
+@pytest.mark.parametrize('replayed', [False, True])
+async def test_a_refused_take_profit_revision_is_rejected_and_books_no_resting_sell(monkeypatch, replayed):
+    """Regression: the old sell was cancelled, none replaced it, and nothing said so."""
+    from trading.domain.order_state import OrderStatus
+    from trading.intent_processor import ExecutionIntentRejected, _adjust
+
+    refused = OrderRecord(id='r1', exchange_order_id='dead', token_id='yes-token', condition_id=CONDITION_ID,
+                          side='SELL', size=Decimal(100), status=OrderStatus.FAILED, correlation_id='c1')
+    prior = OrderRequest(token_id='yes-token', condition_id=CONDITION_ID, side='SELL', price=Decimal('0.75'),
+                         size=Decimal(100), order_type='GTC', idempotency_key='k')
+    venue = _FakeVenue()
+
+    async def execute_order(config, request, *, stake_usd):
+        return refused
+
+    async def replay(_store, **kwargs):
+        return refused
+
+    venue.execute_order = execute_order  # type: ignore[method-assign]
+    store = SimpleNamespace(get_order_submission=lambda key: {'request': prior.model_dump(mode='json')})
+    monkeypatch.setattr('fleet.route_store.get_route_store', lambda **kw: store if replayed else None)
+    monkeypatch.setattr('trading.submissions.replay_submission', replay)
+    monkeypatch.setattr('trading.executor.LocalExecutor', lambda registry: venue)
+    patches: list[dict] = []
+    held = _position(target_sell_order_id='old-tp')
+    registry = SimpleNamespace(list_simulated_positions=lambda **_kw: [held],
+                               apply_position_patch=patches.append)
+    with pytest.raises(ExecutionIntentRejected, match='no take-profit sell is resting'):
+        await _adjust(registry, CONFIG, {'position_id': 'sim-live',
+                                         'exit_conditions': [{'type': 'take_profit', 'threshold': 0.75}]})
+    assert patches[-1]['target_sell_order_id'] == ''
+
+
+@pytest.mark.parametrize('first_sell, sent', [(None, 1), ('failed', 1), ('submitted', 0), ('submitting', 0)])
+async def test_an_adjustment_places_a_target_that_has_no_sell_unless_one_may_exist(
+    monkeypatch, first_sell, sent
+):
+    """Regression: with the target unchanged, a refused sell was never placed again."""
+    from trading.intent_processor import _adjust
+
+    venue = _FakeVenue()
+    from trading.domain.order_state import OrderStatus
+
+    record = _record(filled='0').model_copy(update={
+        'side': 'SELL', 'status': OrderStatus.FAILED if first_sell == 'failed' else OrderStatus.LIVE,
+    })
+    row = None if first_sell is None else {
+        'status': 'submitted' if first_sell == 'failed' else first_sell,
+        'record': record.model_dump(mode='json'),
+    }
+    store = SimpleNamespace(
+        list_target_submissions=lambda *a, **kw: [row] if row else [],
+        get_order_submission=lambda key: None,
+    )
+    monkeypatch.setattr('fleet.route_store.get_route_store', lambda **kw: store)
+    monkeypatch.setattr('trading.executor.LocalExecutor', lambda registry: venue)
+    patches: list[dict] = []
+    held = _position()
+    registry = SimpleNamespace(list_simulated_positions=lambda **_kw: [held],
+                               apply_position_patch=patches.append)
+    await _adjust(registry, CONFIG, {'position_id': 'sim-live', 'confidence': 0.6})
+    assert [o.price for o in venue.submitted] == [Decimal('0.65')] * sent
+    assert patches[-1].get('target_sell_order_id') == ('x1' if sent else None)
+
+
+async def test_changed_shares_and_target_do_not_bypass_uncertain_sell(monkeypatch):
+    from trading.intent_processor import _adjust
+    from trading.submissions import SubmissionUncertain
+
+    venue = _FakeVenue()
+    store = SimpleNamespace(list_target_submissions=lambda *a, **kw: [{'status': 'submitting'}])
+    monkeypatch.setattr('fleet.route_store.get_route_store', lambda **kw: store)
+    monkeypatch.setattr('trading.executor.LocalExecutor', lambda registry: venue)
+    held = _position(shares=50)
+    registry = SimpleNamespace(list_simulated_positions=lambda **kw: [held], apply_position_patch=lambda p: None)
+    with pytest.raises(SubmissionUncertain):
+        await _adjust(registry, CONFIG, {'position_id': 'sim-live',
+                                        'exit_conditions': [{'type': 'take_profit', 'threshold': 0.75}]})
+    assert not venue.submitted
+
+
 class TestEntrySizing:
     async def test_a_no_entry_is_not_bid_at_one_minus_its_own_limit(
         self, monkeypatch: pytest.MonkeyPatch
@@ -334,3 +415,38 @@ async def test_a_live_entry_books_the_run_that_opened_it(monkeypatch):
                  'context': {'run_id': 'run-entry', 'trigger_id': 'trig-1'}}
     await _enter(Registry(), CONFIG, operation, intent_id='intent-2')
     assert (stored[0].entry_run_id, stored[0].trigger_id) == ('run-entry', 'trig-1')
+
+
+@pytest.mark.parametrize('status', ['FAILED', 'CANCELLED'])
+@pytest.mark.parametrize('replayed', [False, True])
+async def test_an_unfilled_dead_order_is_a_rejected_entry(monkeypatch, status, replayed):
+    """Regression: a venue refusal booked nothing and raised nothing."""
+    from trading.domain.models import ExecutionMarket, OrderRequest
+    from trading.domain.order_state import OrderStatus
+    from trading.intent_processor import ExecutionIntentRejected, _enter
+
+    record = OrderRecord(id='r1', token_id='t1', condition_id=CONDITION_ID, side='BUY', size=Decimal(10),
+                         status=OrderStatus(status), correlation_id='c1', raw={'message': 'no liquidity'})
+    prior = OrderRequest(token_id='t1', condition_id=CONDITION_ID, side='BUY', price=Decimal('0.15'),
+                         size=Decimal(10), idempotency_key='k')
+
+    class Venue:
+        async def book_quote(self, **kwargs):
+            return None
+        async def resolve_market(self, config, **kwargs):
+            return ExecutionMarket(token_id='t1', condition_id=CONDITION_ID, tick_size=Decimal('0.01'),
+                                   min_order_size=Decimal(5), fee_rate=Decimal(0), fee_exponent=Decimal(1))
+        async def execute_order(self, config, request, **kwargs):
+            return record
+
+    async def replay(_store, **kwargs):
+        return record
+
+    store = SimpleNamespace(get_order_submission=lambda key: {'request': prior.model_dump(mode='json')})
+    monkeypatch.setattr('fleet.route_store.get_route_store', lambda **kw: store if replayed else None)
+    monkeypatch.setattr('trading.submissions.replay_submission', replay)
+    monkeypatch.setattr('trading.executor.LocalExecutor', lambda registry: Venue())
+    operation = {'operation_id': 'op1', 'condition_id': CONDITION_ID, 'side': 'YES',
+                 'stake_usd': 2, 'max_entry_price': 0.15}
+    with pytest.raises(ExecutionIntentRejected, match=f'{status} with no fill: no liquidity'):
+        await _enter(SimpleNamespace(), CONFIG, operation, intent_id='intent-3')

@@ -184,6 +184,18 @@ class OrderRecord(BaseModel):
         return self.filled_size >= self.size - Decimal("0.000001")
 
     @property
+    def ended_unfilled(self) -> bool:
+        """Failed or cancelled with no inventory: nothing happened and nothing will."""
+        return self.status in {OrderStatus.FAILED, OrderStatus.CANCELLED} and self.filled_size <= 0
+
+    @property
+    def refusal_message(self) -> str:
+        """Why an ``ended_unfilled`` order is dead, in the venue's words if it gave any."""
+        reason = str(self.raw.get("message") or self.raw.get("errorMsg") or "").strip()
+        message = f"venue returned the order {self.status.value} with no fill"
+        return f"{message}: {reason}" if reason else message
+
+    @property
     def partially_filled(self) -> bool:
         return self.filled_size > 0 and not self.fully_filled
 

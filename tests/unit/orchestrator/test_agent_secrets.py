@@ -1765,8 +1765,10 @@ def test_disable_agent_provider_strategies_keeps_ids_and_only_touches_that_agent
     )
     monkeypatch.setattr("clients.newsliquid.set_trigger_enabled", _disable)
 
-    lifecycle_module.disable_agent_provider_strategies("u1", "agent-1")
+    failures = lifecycle_module.disable_agent_provider_strategies("u1", "agent-1")
 
+    # Only the 502 counts; the 404 is a strategy the provider no longer has.
+    assert failures == 1
     assert calls == [("5", False), ("6", False), ("7", False)]
     assert links[0].newsliquid_strategy_id == 5 and links[0].enabled is False
     assert links[0].raw_config["form"] == {"name": "A"}
@@ -1774,6 +1776,92 @@ def test_disable_agent_provider_strategies_keeps_ids_and_only_touches_that_agent
     assert links[1].newsliquid_strategy_id == 6 and links[1].enabled is False
     assert links[2].newsliquid_strategy_id is None and links[2].enabled is False
     assert links[3].newsliquid_strategy_id == 8 and links[3].enabled is True
+
+
+@pytest.mark.asyncio
+async def test_resume_reports_a_rejected_provider_token_as_a_server_problem(
+    monkeypatch,
+) -> None:
+    """A 401 from NewsLiquid means Conduence's own token is bad. Resume must say
+    so instead of echoing the provider's raw "Invalid token", must not reopen
+    the agent, and must leave it Paused."""
+    import agents.lifecycle as lifecycle_module
+    from clients.newsliquid import NewsLiquidTriggerError
+
+    monkeypatch.setattr(lifecycle_module, "_wallet_exceeds_resume_min", lambda _u: True)
+
+    def _restore(*_a, **_k):
+        raise NewsLiquidTriggerError("Invalid token", status_code=401)
+
+    monkeypatch.setattr(lifecycle_module, "restore_agent_provider_strategies", _restore)
+
+    class _Registry:
+        def update(self, _config):
+            raise AssertionError("a failed restore must not persist Active")
+
+    config = _config_with_secret()
+    config.status = "Paused"
+    updated, error, changed = await lifecycle_module.resume_agent_runtime(
+        _Registry(), config
+    )
+
+    assert changed is False
+    assert updated.status == "Paused"
+    assert error == lifecycle_module.PROVIDER_AUTH_USER_MESSAGE
+    assert "Invalid token" not in error
+
+
+@pytest.mark.asyncio
+async def test_resume_keeps_the_provider_message_for_other_failures(monkeypatch) -> None:
+    import agents.lifecycle as lifecycle_module
+    from clients.newsliquid import NewsLiquidTriggerError
+
+    monkeypatch.setattr(lifecycle_module, "_wallet_exceeds_resume_min", lambda _u: True)
+
+    def _restore(*_a, **_k):
+        raise NewsLiquidTriggerError("upstream down", status_code=502)
+
+    monkeypatch.setattr(lifecycle_module, "restore_agent_provider_strategies", _restore)
+
+    config = _config_with_secret()
+    config.status = "Paused"
+    _updated, error, changed = await lifecycle_module.resume_agent_runtime(
+        type("_Registry", (), {})(), config
+    )
+
+    assert changed is False
+    assert error == "could not restore triggers: upstream down"
+
+
+@pytest.mark.asyncio
+async def test_pause_still_succeeds_when_the_provider_rejects_the_disable(
+    monkeypatch,
+) -> None:
+    """Pause must not depend on the provider (the low-CP billing pause runs
+    through it), but a failed disable has to be counted for ops."""
+    import agents.lifecycle as lifecycle_module
+
+    counted: list[str] = []
+    monkeypatch.setattr(
+        lifecycle_module, "disable_agent_provider_strategies", lambda *_a: 2
+    )
+    monkeypatch.setattr(lifecycle_module, "incr", lambda name, *a, **k: counted.append(name))
+    monkeypatch.setattr(lifecycle_module, "refresh_ingestion", lambda _p: True)
+    monkeypatch.setattr(lifecycle_module, "sync_agent_routes", lambda *_a, **_k: 0)
+
+    class _Registry:
+        def update(self, _config):
+            return None
+
+    config = _config_with_secret()
+    config.status = "Active"
+    updated, error, changed = await lifecycle_module.pause_agent_runtime(
+        _Registry(), config
+    )
+
+    assert error is None and changed is True and updated.status == "Paused"
+    assert "agent_pause_provider_disable_failed" in counted
+    assert "agent_pause_transitions" in counted
 
 
 def test_delete_agent_provider_strategies_deletes_and_clears_only_that_agents_links(

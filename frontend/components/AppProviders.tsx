@@ -4,6 +4,7 @@ import { Suspense, useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import dynamic from "next/dynamic";
 import { usePathname } from "next/navigation";
+import { X } from "lucide-react";
 import { AuthProvider, useAuth } from "@/lib/auth";
 import { AuthSplash } from "@/components/AuthSplash";
 import { VoiceUiProvider } from "@/lib/voice/VoiceUiContext";
@@ -97,11 +98,28 @@ function AgentsCachePoller() {
   return null;
 }
 
-function CpBalanceBanners() {
+function CpBalanceBanners({
+  dismissed,
+  onDismissedChange,
+}: {
+  dismissed: boolean;
+  onDismissedChange: (dismissed: boolean) => void;
+}) {
   const pathname = usePathname();
   const { ready, enabled, signedIn, session } = useAuth();
   const scope = session?.user?.id || "anon";
   const { status: wallet } = useCpWallet(scope, ready && (!enabled || signedIn));
+  // The only low-balance warning: the balance has reached the floor.
+  const recovered = Boolean(
+    wallet &&
+      Number(wallet.available_cp || 0) > (wallet.floor_cp ?? 10) &&
+      wallet.warning !== "floor",
+  );
+
+  // A recovered balance re-arms the warning for the next time it runs out.
+  useEffect(() => {
+    if (recovered) onDismissedChange(false);
+  }, [recovered, onDismissedChange]);
 
   if (!wallet) return null;
   if (pathname?.startsWith("/settings/billing")) return null;
@@ -110,23 +128,33 @@ function CpBalanceBanners() {
   const available = Number(wallet.available_cp || 0);
   const paused = Number(wallet.paused_low_cp_agents || 0);
   const needed = Number(wallet.cp_needed_for_floor || 0);
-  // The only low-balance warning: the balance has reached the floor.
-  const atFloor = available <= floor || wallet.warning === "floor";
 
-  if (atFloor) {
+  if (!recovered && !dismissed) {
     return (
       <div className="alert" role="alert">
-        {available.toLocaleString(undefined, { maximumFractionDigits: 2 })} CP
-        remaining — new agent work stops below {floor} CP
-        {paused > 0 ? ` · ${paused} agent${paused === 1 ? "" : "s"} paused for low CP` : ""}.
-        {paused > 0 && needed > 0
-          ? ` ${needed.toLocaleString(undefined, { maximumFractionDigits: 2 })} CP more lets ${paused === 1 ? "it" : "them"} resume.`
-          : ""}{" "}
-        $5 / 1,000 CP.{" "}
-        <Link href="/settings/billing" className="underline">
-          Billing
-        </Link>
-        . Minimum $5. CP-paused agents resume after the webhook credits a top-up.
+        {/* One flex child, so the text and the link wrap as a sentence. */}
+        <span className="min-w-0 flex-1">
+          {available.toLocaleString(undefined, { maximumFractionDigits: 2 })} CP
+          remaining — new agent work stops below {floor} CP
+          {paused > 0 ? ` · ${paused} agent${paused === 1 ? "" : "s"} paused for low CP` : ""}.
+          {paused > 0 && needed > 0
+            ? ` ${needed.toLocaleString(undefined, { maximumFractionDigits: 2 })} CP more lets ${paused === 1 ? "it" : "them"} resume.`
+            : ""}{" "}
+          $5 / 1,000 CP.{" "}
+          <Link href="/settings/billing" className="underline">
+            Billing
+          </Link>
+          . Minimum $5. CP-paused agents resume after the webhook credits a top-up.
+        </span>
+        <button
+          type="button"
+          onClick={() => onDismissedChange(true)}
+          aria-label="Dismiss low balance warning"
+          title="Dismiss"
+          className="flex size-5 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-black/[0.08]"
+        >
+          <X className="size-3.5" aria-hidden="true" />
+        </button>
       </div>
     );
   }
@@ -137,6 +165,10 @@ function CpBalanceBanners() {
 function ShellInner({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const { config, ready } = useAuth();
+  // Held here, above the auth-route branch, so a dismissal lasts until reload
+  // or an account change: BrowserCacheScopeSync keys everything under it by
+  // user id, so signing in as someone else remounts this and resets it.
+  const [cpWarningDismissed, setCpWarningDismissed] = useState(false);
   const active = pathname?.startsWith("/library")
     ? "library"
     : pathname?.startsWith("/triggers")
@@ -217,7 +249,10 @@ function ShellInner({ children }: { children: ReactNode }) {
         {/* Outside bordered workspace boxes: pure black (matches sidebar). */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg)]">
           {configAlert}
-          <CpBalanceBanners />
+          <CpBalanceBanners
+            dismissed={cpWarningDismissed}
+            onDismissedChange={setCpWarningDismissed}
+          />
           {isChatShell ? (
             <div
               className="shell shell--desktop flex min-h-0 flex-1 flex-col bg-[var(--bg)] py-0 pr-0 pl-3"

@@ -95,7 +95,8 @@ jobs:
           REWRITE_AI_MODEL: gpt-6-sol
           # BACKEND_DOTENV is one opaque secret and its NewsLiquid token went
           # stale (Pause/Resume failed with 401 "Invalid token"). A dedicated
-          # secret, when set, wins over the bundled value.
+          # secret, when set, wins over the bundled value; when it is not set
+          # the bundled value is dropped so the SSM parameter supplies it.
           REWRITE_NEWSLIQUID_APP_TOKEN: ${{ secrets.NEWSLIQUID_APP_TOKEN }}
         run: |
           set -euo pipefail
@@ -116,6 +117,18 @@ jobs:
           }
           if os.environ.get("REWRITE_NEWSLIQUID_APP_TOKEN", "").strip():
               updates["NEWSLIQUID_APP_TOKEN"] = os.environ["REWRITE_NEWSLIQUID_APP_TOKEN"].strip()
+          else:
+              # No dedicated secret. app/core/config.py loads this bundled .env
+              # first and SSM (/conduence-api/<env>/env) only backfills keys that
+              # are still unset, so a stale token left here beats the working one
+              # in SSM (measured 2026-12-02: bundle 401 "Invalid token", SSM 200,
+              # on both main and development). Drop it so SSM supplies it.
+              text, dropped = re.subn(r"^NEWSLIQUID_APP_TOKEN=.*\n?", "", text, flags=re.M)
+              if dropped:
+                  print(
+                      "::notice::Dropped NEWSLIQUID_APP_TOKEN from the bundled .env; "
+                      "it is read from the SSM parameter instead."
+                  )
           if not re.search(r"^GUEST_EDGE_SECRET=.+$", text, re.M):
               print(
                   "::warning::GUEST_EDGE_SECRET is not in BACKEND_DOTENV. If it is not "

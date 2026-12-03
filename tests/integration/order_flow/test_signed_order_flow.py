@@ -422,6 +422,20 @@ class TestPrivysAnswerIsVerifiedBeforeAnythingIsPosted:
         assert len(plane.posts) == 1  # never a second send
         assert "reconcile with the venue" in plane.row["last_error"]
 
+    def test_an_order_the_venue_refuses_is_rejected_with_its_reason_and_not_retried(
+        self, monkeypatch: pytest.MonkeyPatch, make_plane: Callable[..., Plane]
+    ) -> None:
+        # A 4xx is an answer, not a lost one: filed as unknown, it retried for days.
+        from polymarket.errors import RequestRejectedError
+
+        plane = make_plane()
+        plane.lose_answer = RequestRejectedError("not enough balance / allowance", status=400)
+        plane.deliver(decide_to_enter(monkeypatch))
+        plane.drain()
+        assert len(plane.posts) == 1
+        assert plane.row["status"] == "rejected"
+        assert "not enough balance" in plane.row["last_error"]
+
     def test_a_refusal_from_a_wallet_owned_by_another_key_quorum_says_which(
         self, monkeypatch: pytest.MonkeyPatch, make_plane: Callable[..., Plane]
     ) -> None:

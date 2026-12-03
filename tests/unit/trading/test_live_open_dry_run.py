@@ -203,9 +203,10 @@ def test_worker_entry_reaches_real_commit_and_outcome_without_external_io(
     assert position.entry_price == 0.50
     assert position.target_sell_order_id == "0x" + "cd" * 32
     assert [post.payload["order"]["side"] for post in plane.posts] == ["BUY", "SELL"]
+    # The resting sell is at the entry's estimate (0.9), not the 0.8 it wrote.
     assert Decimal(plane.posts[1].payload["order"]["takerAmount"]) / Decimal(
         plane.posts[1].payload["order"]["makerAmount"]
-    ) == Decimal(".8")
+    ) == Decimal(".9")
     if slippage == 0:
         assert operation["stake_usd"] == 2.60 and position.shares == 5.09
     run = ledger.get_run_by_id(

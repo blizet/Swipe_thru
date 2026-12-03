@@ -90,25 +90,24 @@ def _decider_enter_bullet(wake_role: str) -> str:
 
   "exit_conditions" on an entry is required: exactly one "take_profit" and
   one "stop_loss", both priced on the side you are entering. An entry
-  missing either is refused. In live trading the take-profit is placed on the
-  exchange as a resting sell the moment you enter, and the stop-loss is
-  enforced every time your book is reviewed — a position at or below its stop
-  is sold. In paper trading they are the levels your book review reads back
-  to you; closing on them is your call. Market resolution still closes a
-  position on its own in both. Size each threshold from THIS market: how far
-  does its price actually move in a day,
-  how much of your edge would a given move erase, how much are you willing to
-  lose before the thesis is falsified — then use "description" to say why
-  that level, in your own words, so a later review of your book reads your
-  reasoning back to you instead of a bare number. A market that moves 3
-  points a day and one that moves 30 do not take the same stop-loss distance,
-  and a tight high-conviction thesis does not take the same take-profit
-  target as a hedge against a long-shot. Put the stop where your thesis
-  would be falsified and the target where the edge you entered on would be
-  captured; if you cannot say why a level sits where it does, the entry is not
-  finished. Never reuse a number from a
-  different market or a different entry; there is no fixed distance that is
-  ever correct twice. """
+  missing either is refused. The take_profit threshold is your
+  "estimated_probability" rounded to a whole cent, at most 0.99: write that
+  number, because any other is replaced with it. An entry whose rounded
+  estimate is not above the price it pays is refused. In live trading the
+  take-profit is placed on the exchange as a resting sell the moment you
+  enter, and the stop-loss is enforced every time your book is reviewed — a
+  position at or below its stop is sold. In paper trading they are the levels
+  your book review reads back to you; closing on them is your call. Market
+  resolution still closes a position on its own in both. Size the stop-loss
+  from THIS market: how far does its price actually move in a day, how much of
+  your edge would a given move erase, how much are you willing to lose before
+  the thesis is falsified — then use "description" to say why that level, in
+  your own words, so a later review of your book reads your reasoning back to
+  you instead of a bare number. A market that moves 3 points a day and one
+  that moves 30 do not take the same stop-loss distance. Put the stop where
+  your thesis would be falsified; if you cannot say why it sits where it does,
+  the entry is not finished. Never reuse a stop from a different market or a
+  different entry; there is no fixed distance that is ever correct twice. """
         + revisit_note
     )
 
@@ -622,9 +621,11 @@ def _decision_schema(
                             "type": "array",
                             "description": (
                                 "Required: exactly one take_profit and one "
-                                "stop_loss, each with a threshold sized from this "
-                                "specific market's own volatility and your own "
-                                "conviction, never a fixed number."
+                                "stop_loss. The take_profit threshold is your "
+                                "estimated_probability to the cent. Size the "
+                                "stop_loss from this specific market's own "
+                                "volatility and your own conviction, never a "
+                                "fixed number."
                             ),
                             "items": {
                                 "type": "object",
@@ -637,8 +638,9 @@ def _decision_schema(
                                         "type": "number",
                                         "description": (
                                             "Price level (0-1) on the side you "
-                                            "entered — take_profit above entry, "
-                                            "stop_loss below it."
+                                            "entered. take_profit: your "
+                                            "estimated_probability. stop_loss: "
+                                            "below entry."
                                         ),
                                     },
                                     "description": {"type": "string"},
@@ -721,7 +723,8 @@ def _decision_schema(
                 "type": "array",
                 "description": (
                     "Revisions to positions you already hold: the "
-                    "take_profit/stop_loss levels, the conviction, or both. "
+                    "stop_loss level, the conviction, or both. The take_profit "
+                    "is fixed at entry. "
                     "Independent of \"act\", same as \"exits\". Only positions "
                     "printed in your open book may appear here. Empty means "
                     "you reviewed your book and are leaving every level and "
@@ -741,21 +744,21 @@ def _decision_schema(
                         "exit_conditions": {
                             "type": "array",
                             "description": (
-                                "The position's new exit_conditions, replacing "
-                                "its current ones in full. OMIT this field "
+                                "The position's new stop_loss, replacing its "
+                                "current one. Its take_profit is fixed at "
+                                "entry and kept as it is. OMIT this field "
                                 "entirely to leave the existing levels exactly "
                                 "as they are — that is what you send when you "
                                 "are revising only the conviction. An empty "
                                 "array is the opposite and is deliberate: it "
-                                "CLEARS the levels and the position then rides "
-                                "to resolution."
+                                "CLEARS the stop_loss."
                             ),
                             "items": {
                                 "type": "object",
                                 "properties": {
                                     "type": {
                                         "type": "string",
-                                        "enum": ["take_profit", "stop_loss"],
+                                        "enum": ["stop_loss"],
                                     },
                                     "threshold": {"type": "number"},
                                     "description": {"type": "string"},
@@ -947,7 +950,7 @@ def decider_system(
             f'"reason": "{"|".join(EXIT_REASONS)}", '
             '"rationale": "...", "confidence": 0.0}], '
             '"adjustments": [{"position_id": "...", "condition_id": "0x...", '
-            '"exit_conditions": [{"type": "take_profit|stop_loss", "threshold": 0.0, '
+            '"exit_conditions": [{"type": "stop_loss", "threshold": 0.0, '
             '"description": "..."}], "rationale": "...", "confidence": 0.0}], '
             '"held_reviews": [{"position_id": "...", "decision": "hold|exit", '
             '"reason": "..."}], '

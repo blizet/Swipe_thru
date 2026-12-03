@@ -19,6 +19,7 @@ Every crossing between the two goes through ``trading.pricing``.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from decimal import Decimal
 from typing import Any
 
@@ -75,14 +76,28 @@ def _record_entry_fill(position: Any, record: OrderRecord) -> None:
         logger.warning("could not fold entry fill %s into YES terms: %s", fill, exc)
 
 
+def target_sell_key(position: Any, target: float) -> str:
+    """The submission key of a take-profit first placed for these shares."""
+    return (
+        f"{position.position_id}:target:{Decimal(str(target)).normalize()}:"
+        f"{Decimal(str(position.shares)).normalize()}"
+    )
+
+
 async def _maybe_place_target_sell(
     state: Any,
     executor: OrderExecutor,
     position: Any,
     *,
     submission_key: str | None = None,
+    on_refused: Callable[[OrderRecord], None] | None = None,
+    on_error: Callable[[Exception], None] | None = None,
 ) -> str:
-    """Rest a take-profit sell, but only against confirmed inventory."""
+    """Rest a take-profit sell, but only against confirmed inventory.
+
+    Returns "" when nothing rests. ``on_refused`` receives the record when the
+    venue ended the sell unfilled, for a caller that has to report it.
+    """
     target = take_profit_price(getattr(position, "exit_plan", None))
     if target is None:
         return ""
@@ -110,10 +125,7 @@ async def _maybe_place_target_sell(
                 price=Decimal(str(target)),
                 size=Decimal(str(shares)),
                 order_type="GTC",
-                idempotency_key=submission_key or (
-                    f"{position.position_id}:target:{Decimal(str(target)).normalize()}:"
-                    f"{Decimal(str(shares)).normalize()}"
-                ),
+                idempotency_key=submission_key or target_sell_key(position, target),
             ),
             # A SELL of shares already owned returns pUSD; it does not claim
             # any. Reserving its notional against the wallet both starved the
@@ -128,6 +140,19 @@ async def _maybe_place_target_sell(
             position.position_id,
             exc,
         )
+        if on_error is not None:
+            on_error(exc)
+        return ""
+    if record.ended_unfilled:
+        # A dead order's id must never be booked as the resting sell.
+        logger.warning(
+            "target sell refused agent_id=%s position_id=%s: %s",
+            state.config.agent_id,
+            position.position_id,
+            record.refusal_message,
+        )
+        if on_refused is not None:
+            on_refused(record)
         return ""
     return str(record.exchange_order_id or "")
 

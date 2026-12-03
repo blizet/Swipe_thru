@@ -10,8 +10,10 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
+from uuid import uuid4
 
 from trading.domain.models import OrderRecord, OrderRequest
+from trading.domain.order_state import OrderStatus
 
 
 logger = logging.getLogger(__name__)
@@ -47,6 +49,15 @@ async def replay_submission(
     )
 
 
+def _refused_record(request: OrderRequest, reason: str) -> OrderRecord:
+    return OrderRecord(
+        id=str(uuid4()), token_id=request.token_id, condition_id=request.condition_id,
+        market_id=request.market_id, side=request.side, price=request.price, size=request.size,
+        order_type=request.order_type, status=OrderStatus.FAILED,
+        correlation_id=request.correlation_id, raw={"message": reason[:300]},
+    )
+
+
 async def submit_once(
     store: Any, *, user_id: str, agent_id: str, request: OrderRequest,
     submit: Callable[[], Awaitable[OrderRecord]],
@@ -73,7 +84,7 @@ async def submit_once(
         # the order provably never left. Keeping its claim made every retry
         # "uncertain" and stranded the entry even after Privy recovered. If the
         # release itself fails the claim stays, which is the safe direction.
-        from trading.clients.polymarket_adapter import failed_before_send
+        from trading.clients.polymarket_adapter import failed_before_send, venue_refusal
 
         release = getattr(store, "release_order_submission", None)
         if release is not None and failed_before_send(exc):
@@ -81,7 +92,14 @@ async def submit_once(
                 await asyncio.to_thread(release, request.idempotency_key)
             except Exception:  # noqa: BLE001
                 logger.exception("could not release the claim of an unsent order key=%s", request.idempotency_key)
-        raise
+            raise
+        # A refused order is a known answer, not an uncertain one: journal it so
+        # the caller sees why, and may send a new one where that makes sense.
+        reason = venue_refusal(exc)
+        if reason is None:
+            raise
+        logger.warning("order refused key=%s: %s", request.idempotency_key, reason)
+        record = _refused_record(request, reason)
     await asyncio.to_thread(
         store.record_order_submission, request.idempotency_key, record.model_dump(mode="json")
     )

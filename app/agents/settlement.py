@@ -332,6 +332,12 @@ def _adjust_patch(
     stored = position.to_dict()
     if all(stored.get(k) == v for k, v in patch.items() if k in _ADJUSTABLE_FIELDS):
         return None  # changes nothing — a replay, or a restatement of the row
+    events = position.revised_events(
+        run_id=run_id, at=as_of, thesis=thesis, conviction=operation.get("confidence"),
+        exit_plan=patch.get("exit_plan"),
+    )
+    if events is not None:
+        patch["lifecycle_events"] = events  # the next linked reasoning version
     if thesis or operation.get("confidence") is not None:
         patch["conviction_updated_at"] = as_of
         patch["conviction_run_id"] = run_id
